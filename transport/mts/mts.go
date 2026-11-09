@@ -431,6 +431,12 @@ func randomGuestName() string {
 // broken frontend.
 var accessDeniedRe = regexp.MustCompile(`Нет доступа к доске|access to the board`)
 
+// errBoardGuestDenied is the final answer of a board that no longer takes guests: the owner closed
+// it or the share link expired. No retry opens it, and with dozens of such boards behind the shared
+// connect gate every retry starves the sessions that could still come up, which a user sees as a
+// tunnel that carries traffic one way.
+var errBoardGuestDenied = errors.New("the board refuses guest access; its owner has to open it for guests or the link has expired")
+
 func jsStringField(html, name string) string {
 	re := regexp.MustCompile(name + `\s*:\s*"([^"]*)"`)
 	m := re.FindStringSubmatch(html)
@@ -476,6 +482,10 @@ func (t *Transport) fetchGuestSession(boardUID string) (mtsInfo, error) {
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		// A deleted board answers 404 and never comes back under this link.
+		return mtsInfo{}, fmt.Errorf("%w: board page status 404", errBoardGuestDenied)
+	}
 	if resp.StatusCode != 200 {
 		return mtsInfo{}, fmt.Errorf("board page status %d", resp.StatusCode)
 	}
@@ -505,7 +515,7 @@ func (t *Transport) fetchGuestSession(boardUID string) (mtsInfo, error) {
 	}
 	if info.token == "" || info.clientUID == "" || info.signature == "" {
 		if accessDeniedRe.MatchString(html) {
-			return mtsInfo{}, fmt.Errorf("the board refuses guest access; its owner has to open it for guests or the link has expired")
+			return mtsInfo{}, errBoardGuestDenied
 		}
 		return mtsInfo{}, fmt.Errorf("guest identity missing from page (token=%d clientUID=%d signature=%d)",
 			len(info.token), len(info.clientUID), len(info.signature))
@@ -604,9 +614,15 @@ func (t *Transport) connectLoop(boardUID string) {
 			return
 		}
 		info, err := t.fetchGuestSession(boardUID)
+		permanent := errors.Is(err, errBoardGuestDenied)
 		established := false
+		// A closed board fails every check, and one line per attempt buries the sessions that
+		// do work; the first tries and then every tenth say the same thing.
+		quiet := permanent && attempt >= 2 && attempt%10 != 0
 		if err != nil {
-			utils.Debugf("[MTS] attempt %d: guest fetch failed: %v", attempt+1, err)
+			if !quiet {
+				utils.Debugf("[MTS] attempt %d: guest fetch failed: %v", attempt+1, err)
+			}
 		} else {
 			utils.Debugf("[MTS] attempt %d: guest clientUID=%s pod=%q reserve=%q",
 				attempt+1, shortStr(info.clientUID, 8), info.pod, info.reservePod)
@@ -618,10 +634,15 @@ func (t *Transport) connectLoop(boardUID string) {
 		}
 
 		delay := reconnectBackoff(attempt)
+		if permanent {
+			delay = guestDeniedBackoff(attempt)
+		}
 		cause := "connection closed"
 		if err != nil {
 			cause = strings.ReplaceAll(err.Error(), "\n", " ")
-			utils.Debugf("[MTS] attempt %d failed: %v", attempt+1, err)
+			if !quiet {
+				utils.Debugf("[MTS] attempt %d failed: %v", attempt+1, err)
+			}
 		}
 		t.EmitEvent(transport.EventRetrying, fmt.Sprintf("%d|%d|%s|%s", attempt+1, int(delay.Seconds()), "mts_error", cause))
 
@@ -649,6 +670,25 @@ func (t *Transport) connectLoop(boardUID string) {
 			attempt = mtsMaxAttempt
 		}
 	}
+}
+
+// guestDeniedBackoff waits minutes, not seconds. A closed board is only cured by its owner
+// reopening it, and a key that retries every five seconds keeps the shared connect gate busy with
+// work that cannot succeed - which delays the carriers that could.
+func guestDeniedBackoff(n int) time.Duration {
+	if n < 1 {
+		n = 1
+	}
+	shift := n - 1
+	if shift > 5 {
+		shift = 5
+	}
+	d := 30 * time.Second << uint(shift)
+	if d > 15*time.Minute {
+		d = 15 * time.Minute
+	}
+	d += time.Duration(mrand.Int63n(int64(d/8) + 1))
+	return d
 }
 
 func reconnectBackoff(n int) time.Duration {
