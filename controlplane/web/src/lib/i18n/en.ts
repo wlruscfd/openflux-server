@@ -185,6 +185,9 @@ export const en: Dict = {
 	'keys.qrHint':
 		'Scan the QR code with the OpenFlux app scanner (or your camera) — the profile fills in automatically.',
 	'keys.connectLink': 'openflux:// link',
+	'keys.refreshLink': 'Refresh link',
+	'keys.refreshLinkHint':
+		'The exit node makes its rooms after the key exists. This re-reads the key and puts them into the link; without it the app fetches them itself, but later.',
 	'keys.showQr': 'QR',
 	'keys.listTitle': 'Key list',
 	'keys.searchPh': 'search by label…',

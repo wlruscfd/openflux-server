@@ -67,6 +67,9 @@
 
 	// result (fresh token / deeplink)
 	let result = $state<CreateKeyResult | RotateKeyResult | null>(null);
+	// The key the link in "result" belongs to. The exit node makes the rooms for cupsonline/avito
+	// only after the key exists, so the link is rebuilt from the key once they are there.
+	let resultKeyId = $state<string | null>(null);
 	let qrOpen = $state(false);
 	let createError = $state<string | null>(null);
 
@@ -225,6 +228,7 @@
 				traffic_limit_bytes: gbToBytes(limitGb),
 				avito_cookies: transport === 'avito' ? avitoCookies.trim() : undefined
 			});
+			resultKeyId = (result as CreateKeyResult).id;
 			toast.ok(t('keys.createSuccess'));
 			avitoCookies = '';
 			label = '';
@@ -412,6 +416,45 @@
 		});
 	}
 
+	// The exit node makes the rooms for cupsonline/avito after the key exists, so the link that
+	// comes back from create has no document in it yet. Rebuilding the link from the key the panel
+	// re-reads puts the room list into the link the user copies or scans, instead of leaving the
+	// app to resolve it later.
+	function base64Url(text: string): string {
+		const bytes = new TextEncoder().encode(text);
+		let bin = '';
+		for (const b of bytes) bin += String.fromCharCode(b);
+		return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+	}
+
+	async function refreshDeepLink(): Promise<void> {
+		if (!result || !resultKeyId) return;
+		const token = result.token;
+		try {
+			const k = await api.getKey(resultKeyId);
+			if (!k.DocURL && !k.DocURLs?.length) {
+				toast.push(t('keys.refreshLinkHint'), 'info', 6000);
+				return;
+			}
+			const payload: Record<string, unknown> = {
+				name: k.Label,
+				mode: 'key',
+				control_url: location.origin,
+				key_token: token,
+				doc_url: k.DocURL ?? '',
+				transport: k.Transport
+			};
+			if (k.DocURLs?.length) payload.doc_urls = k.DocURLs;
+			if (k.E2EEncryption) payload.e2e_encryption = true;
+			result = {
+				...(result as CreateKeyResult),
+				deep_link: 'openflux://import?data=' + base64Url(JSON.stringify(payload))
+			};
+		} catch (err) {
+			toast.error(err instanceof ApiError ? err.message : String(err));
+		}
+	}
+
 	function confirmRotate(k: KeyDTO) {
 		confirmDialog.ask({
 			title: t('keys.rotateConfirmTitle'),
@@ -421,6 +464,7 @@
 			onConfirm: async () => {
 				const res = await api.rotateKeyToken(k.ID);
 				result = res;
+				resultKeyId = k.ID;
 				toast.ok(t('keys.rotated'));
 				await loadKeys();
 			}
@@ -549,7 +593,18 @@
 			<div class="mt-4 space-y-3 rounded-xl border border-[var(--of-line)] bg-[var(--of-raise)] p-4">
 				<div class="flex items-center justify-between gap-2">
 					<h3 class="text-sm font-semibold text-[var(--of-ink)]">{t('keys.createdTitle')}</h3>
-					<Button size="sm" variant="ghost" onclick={() => (qrOpen = true)}>
+					<Button size="sm" variant="ghost" onclick={refreshDeepLink}>
+						<RotateCcw class="h-4 w-4" />
+						{t('keys.refreshLink')}
+					</Button>
+					<Button
+						size="sm"
+						variant="ghost"
+						onclick={async () => {
+							await refreshDeepLink();
+							qrOpen = true;
+						}}
+					>
 						<QrCode class="h-4 w-4" />
 						{t('keys.qr')}
 					</Button>
