@@ -262,6 +262,44 @@ func (t *BoardsTransport) getAllowCaptcha(client *http.Client, u, hash string) e
 
 var errBoardsCaptchaBlocked = fmt.Errorf("boards: captcha solve failed")
 
+// errBoardsGone is the answer a deleted board gives: the presentation no longer exists, and no
+// retry brings it back. Retrying it every few seconds keeps the shared connect gate busy with work
+// that cannot succeed, and the sessions that could come up wait behind it.
+var errBoardsGone = fmt.Errorf("boards: the presentation is gone (deleted or expired)")
+
+// errBoardsRefusesGuests is the answer of a board whose owner disabled guest access. No retry
+// opens it, and with many such boards behind the shared connect gate a retry every few seconds
+// starves the sessions that could still come up.
+var errBoardsRefusesGuests = errors.New("boards: the board refuses guest access; its owner has to open it for guests")
+
+// boardsGoneBackoff waits minutes, not seconds, on a board that no longer exists; the reset of
+// attempt on a stable session means a live board still retries quickly.
+func boardsGoneBackoff(n int) time.Duration {
+	if n < 1 {
+		n = 1
+	}
+	shift := n - 1
+	if shift > 5 {
+		shift = 5
+	}
+	d := 30 * time.Second << uint(shift)
+	if d > 15*time.Minute {
+		d = 15 * time.Minute
+	}
+	d += time.Duration(mrand.Int63n(int64(d/8) + 1))
+	return d
+}
+
+// isBoardGone reports the API's answer for a board that was deleted or whose share link expired.
+func isBoardGone(desc string) bool {
+	return strings.Contains(desc, "Presentation not found")
+}
+
+// isGuestRefusal reports the API's answer for a board that no longer takes guests.
+func isGuestRefusal(desc string) bool {
+	return strings.Contains(desc, "Guest mode disabled")
+}
+
 func sameHost(loc, base string) bool {
 	u, err := url.Parse(loc)
 	if err != nil {
@@ -324,6 +362,12 @@ func (t *BoardsTransport) authorize(hash, name string) (boardsInfo, error) {
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(tokenResp, &apiErr); err == nil && apiErr.Error.Description != "" {
+		if isBoardGone(apiErr.Error.Description) {
+			return boardsInfo{}, fmt.Errorf("%w: %s", errBoardsGone, apiErr.Error.Description)
+		}
+		if isGuestRefusal(apiErr.Error.Description) {
+			return boardsInfo{}, fmt.Errorf("%w: %s", errBoardsRefusesGuests, apiErr.Error.Description)
+		}
 		return boardsInfo{}, fmt.Errorf("request-guest-token: %s", apiErr.Error.Description)
 	}
 
@@ -336,7 +380,14 @@ func (t *BoardsTransport) authorize(hash, name string) (boardsInfo, error) {
 	}
 	if jwt == "" {
 		if state, werr := t.getWhiteboardInfo(client, hash); werr == nil && state["error_description"] != "" {
-			return boardsInfo{}, fmt.Errorf("request-guest-token: %s", state["error_description"])
+			desc := state["error_description"]
+			if isBoardGone(desc) {
+				return boardsInfo{}, fmt.Errorf("%w: %s", errBoardsGone, desc)
+			}
+			if isGuestRefusal(desc) {
+				return boardsInfo{}, fmt.Errorf("%w: %s", errBoardsRefusesGuests, desc)
+			}
+			return boardsInfo{}, fmt.Errorf("request-guest-token: %s", desc)
 		}
 		return boardsInfo{}, fmt.Errorf("token_%s not found", hash)
 	}
@@ -579,6 +630,14 @@ func (t *BoardsTransport) connectLoop(hash, name string) {
 
 		delay := reconnectBackoffBoards(attempt)
 		reason := "boards_error"
+		permanent := errors.Is(err, errBoardsGone) || errors.Is(err, errBoardsRefusesGuests)
+		if permanent {
+			reason = "board_gone"
+			if errors.Is(err, errBoardsRefusesGuests) {
+				reason = "board_refuses_guests"
+			}
+			delay = boardsGoneBackoff(attempt)
+		}
 		if errors.Is(err, errBoardsCaptchaBlocked) {
 			reason = "captcha_blocked"
 			if delay < boardsCaptchaCooldown {
@@ -588,7 +647,11 @@ func (t *BoardsTransport) connectLoop(hash, name string) {
 		cause := "connection closed"
 		if err != nil {
 			cause = strings.ReplaceAll(err.Error(), "\n", " ")
-			utils.Debugf("[BOARDS] attempt %d failed: %v", attempt+1, err)
+			// A board that is gone fails every attempt; one line per attempt buries the sessions
+			// that do work.
+			if !permanent || attempt < 2 || attempt%10 == 0 {
+				utils.Debugf("[BOARDS] attempt %d failed: %v", attempt+1, err)
+			}
 		}
 		t.EmitEvent(transport.EventRetrying, fmt.Sprintf("%d|%d|%s|%s", attempt+1, int(delay.Seconds()), reason, cause))
 

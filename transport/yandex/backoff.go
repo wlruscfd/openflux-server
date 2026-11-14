@@ -20,3 +20,9 @@ func reconnectBackoff(n int) time.Duration {
 	d += time.Duration(rand.Int63n(int64(d/2) + 1))
 	return d
 }
+
+func providerKickBackoff() time.Duration {
+	d := 8 * time.Minute
+	d += time.Duration(rand.Int63n(int64(4 * time.Minute)))
+	return d
+}

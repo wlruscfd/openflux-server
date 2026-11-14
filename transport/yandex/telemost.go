@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -421,6 +422,10 @@ func (t *TelemostTransport) connectWS(attempt int) {
 				utils.Debugf("[Telemost] read error: %v", err)
 				t.SetConnected(false)
 				_ = conn.Close()
+				if isProviderKick(err) {
+					t.scheduleKickReconnect()
+					return
+				}
 				next := attempt
 				if time.Since(connectedAt) > 15*time.Second {
 					next = -1
@@ -452,6 +457,32 @@ func (t *TelemostTransport) scheduleReconnect(attempt int) {
 	}
 	t.stats.Reconnects.Add(1)
 	t.connectWS(next)
+}
+
+// isProviderKick reports the close the SFU sends when it refuses the participant rather than
+// lost the connection: the address or the account is flagged, and joining again within seconds
+// reads as an ongoing join flood and keeps the flag up.
+func isProviderKick(err error) bool {
+	var closeErr *websocket.CloseError
+	if !errors.As(err, &closeErr) {
+		return false
+	}
+	return closeErr.Code == 4000 || strings.HasPrefix(closeErr.Text, "TIE-")
+}
+
+func (t *TelemostTransport) scheduleKickReconnect() {
+	d := providerKickBackoff()
+	utils.Debugf("[Telemost] provider kicked the session, reconnect in %v", d)
+	select {
+	case <-time.After(d):
+	case <-t.Done():
+		return
+	}
+	if !t.IsRunning() {
+		return
+	}
+	t.stats.Reconnects.Add(1)
+	t.connectWS(0)
 }
 
 func (t *TelemostTransport) writeWSMessage(messageType int, data []byte) error {
