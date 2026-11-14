@@ -219,7 +219,8 @@ func authorize(ctx context.Context, roomURL string, session *http.Client) (*cups
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone ||
+		resp.StatusCode == http.StatusForbidden {
 		return nil, fmt.Errorf("%w: GET room status %d", errRoomGone, resp.StatusCode)
 	}
 	if resp.StatusCode != 200 {
