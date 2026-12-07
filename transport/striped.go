@@ -1239,7 +1239,11 @@ func (q *sender) detectLocked(now time.Time) bool {
 		}
 		byLane := q.laneAck[e.lane] > e.laneIdx+laneReorderSlack
 		if !byLane {
-			wait := rto << min(int(e.tries)-1, 1)
+			shift := 0
+			if e.tries > 1 {
+				shift = 1
+			}
+			wait := rto << shift
 			if now.Sub(e.at) < wait {
 				continue
 			}

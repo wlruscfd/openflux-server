@@ -33,7 +33,7 @@ var managedScriptPkgs = map[string][]byte{
 
 func managedTransportSupported(name string) bool {
 	switch name {
-	case "yandex", "yandex_multistream", "boards", "mailru", "mts", "telemost", "cupsonline", "avito":
+	case "yandex", "yandex_multistream", "boards", "mailru", "mts", "telemost", "cupsonline", "avito", "ok":
 		return true
 	}
 	return packageIDRe.MatchString(name)

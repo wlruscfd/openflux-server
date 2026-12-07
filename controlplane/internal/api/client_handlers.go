@@ -1,7 +1,9 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"openflux-control/internal/auth"
@@ -55,7 +57,19 @@ func (a *App) handleResolve(w http.ResponseWriter, r *http.Request) {
 		resp.DocURLs = k.DocURLs
 		resp.Transport = k.Transport
 		resp.E2EEncryption = k.E2EEncryption
+		if resp.DocURL != "" && k.RelayPort != nil && k.FinalExitNodeID != nil {
+			if n, err := a.Store.GetNodeByID(r.Context(), *k.FinalExitNodeID); err == nil && n.PublicAddress != nil && *n.PublicAddress != "" {
+				resp.DocURL = withRelayFragment(resp.DocURL, *n.PublicAddress, *k.RelayPort)
+			}
+		}
 	}
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func withRelayFragment(doc, host string, port int) string {
+	if i := strings.IndexByte(doc, '#'); i >= 0 {
+		doc = doc[:i]
+	}
+	return doc + fmt.Sprintf("#relay=%s:%d", host, port)
 }

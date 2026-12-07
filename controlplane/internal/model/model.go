@@ -35,9 +35,7 @@ type Key struct {
 	// FinalExitNodeID/RelayPort make this a cascade: the assigned (entry) node relays to this node's RelayPort instead of dialing the real internet itself. Both nil/unset means today's direct-exit behavior.
 	FinalExitNodeID *string
 	RelayPort       *int
-	// WarpProfileID makes the assigned node dial the internet through that Cloudflare WARP account.
-	WarpProfileID *string
-	HasCookies    bool
+	HasCookies      bool
 	// RoomState says whether the rooms a transport makes for itself exist right now, and
 	// RoomStateError why not. A key whose rooms are missing shows an empty document in the
 	// app, and without this the panel cannot tell a key that is waiting from one that failed.

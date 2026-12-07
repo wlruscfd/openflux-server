@@ -465,6 +465,7 @@ func (t *Transport) fetchGuestSession(boardUID string) (mtsInfo, error) {
 			DialContext:           transport.DialContext,
 			TLSHandshakeTimeout:   10 * time.Second,
 			ResponseHeaderTimeout: mtsHTTPTimeout,
+			ForceAttemptHTTP2:     true,
 		},
 	}
 

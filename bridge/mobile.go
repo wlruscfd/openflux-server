@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/p1neappleXpress/OpenFlux/transport/mailru"
 	"github.com/p1neappleXpress/OpenFlux/transport/mts"
 	"github.com/p1neappleXpress/OpenFlux/transport/oneme"
+	"github.com/p1neappleXpress/OpenFlux/transport/okrelay"
 	"github.com/p1neappleXpress/OpenFlux/transport/yandex"
 	"github.com/p1neappleXpress/OpenFlux/utils"
 )
@@ -51,6 +53,8 @@ type Config struct {
 	DocURLs []string `json:"doc_urls,omitempty"`
 
 	KeyToken string `json:"key_token,omitempty"`
+	OKAuthToken string `json:"ok_auth_token,omitempty"`
+	OKCookies   string `json:"ok_cookies,omitempty"`
 
 	// ScriptsDir holds the dynamic transport packages; empty means the built-in transports only.
 	ScriptsDir string `json:"scripts_dir,omitempty"`
@@ -410,6 +414,20 @@ func buildTransport(cfg Config, transportConfig transport.TransportConfig) (tran
 			return nil, fmt.Errorf("doc_url is required")
 		}
 		return yandex.NewTelemostBatched(cfg.DocURL, false, transportConfig), nil
+	case "ok":
+		relay := okRelayFromURL(cfg.DocURL)
+		if relay == "" {
+			return nil, fmt.Errorf("ok: doc_url must carry #relay=host:port")
+		}
+		if cfg.KeyToken == "" {
+			return nil, fmt.Errorf("ok: the key token is required as the relay secret")
+		}
+		auth := cfg.OKAuthToken
+		cookies := cfg.OKCookies
+		if auth != "" && cookies == "" && strings.ContainsAny(auth, "=;") {
+			cookies, auth = auth, ""
+		}
+		return okrelay.NewClientWithAuth(cfg.DocURL, relay, cfg.KeyToken, auth, cookies, transportConfig), nil
 	case "yandex_multistream":
 		if len(cfg.DocURLs) < 2 {
 			return nil, fmt.Errorf("yandex_multistream requires at least 2 doc_urls")
@@ -424,6 +442,19 @@ func buildTransport(cfg Config, transportConfig transport.TransportConfig) (tran
 	default:
 		return packageOnlyTransport(cfg, t)
 	}
+}
+
+func okRelayFromURL(raw string) string {
+	const marker = "#relay="
+	i := strings.Index(raw, marker)
+	if i < 0 {
+		return ""
+	}
+	v := raw[i+len(marker):]
+	if j := strings.IndexByte(v, '&'); j >= 0 {
+		v = v[:j]
+	}
+	return strings.TrimSpace(v)
 }
 
 // wrapYandex: yd manages its own compression/encryption internally (see EnableSelfCompression/EnableEncryptedSelfCompression) rather than being wrapped externally - never worse, and better once the peer proves it too.

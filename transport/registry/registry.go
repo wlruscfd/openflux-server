@@ -19,6 +19,7 @@ import (
 	"github.com/p1neappleXpress/OpenFlux/transport/cupsonline"
 	"github.com/p1neappleXpress/OpenFlux/transport/mailru"
 	"github.com/p1neappleXpress/OpenFlux/transport/oneme"
+	"github.com/p1neappleXpress/OpenFlux/transport/okrelay"
 	"github.com/p1neappleXpress/OpenFlux/transport/script"
 	"github.com/p1neappleXpress/OpenFlux/transport/yandex"
 )
@@ -48,7 +49,20 @@ type Options struct {
 // existed; moving every user-facing word out of the core is a separate step.
 
 // Types are the transport types New accepts, in the order the apps list them.
-var Types = []string{"yandex", "vyandex", "boards", "mailru", "cupsonline", "avito", "telemost", "oneme", "direct", "script"}
+var Types = []string{"yandex", "vyandex", "boards", "mailru", "cupsonline", "avito", "telemost", "oneme", "ok", "direct", "script"}
+
+func relayFromURL(raw string) string {
+	const marker = "#relay="
+	i := strings.Index(raw, marker)
+	if i < 0 {
+		return ""
+	}
+	v := raw[i+len(marker):]
+	if j := strings.IndexByte(v, '&'); j >= 0 {
+		v = v[:j]
+	}
+	return strings.TrimSpace(v)
+}
 
 // New builds the raw carrier of the given type. params carries what a type
 // needs beyond its url: "token"/"uid" (and "exit") for oneme, "dial"/"listen"
@@ -92,6 +106,26 @@ func New(typ, url string, params map[string]interface{}, o Options) (transport.T
 		return oneme.NewOneMeTransport(roleParam(params, "exit", o.IsExit), str("token"), uid, base), nil
 	case "telemost":
 		return newTelemost(url, params, o), nil
+	case "ok":
+		secret := str("secret")
+		if secret == "" {
+			secret = str("token")
+		}
+		if o.IsExit {
+			listen := str("listen")
+			if listen == "" {
+				return nil, fmt.Errorf("ok: listen address is required")
+			}
+			return okrelay.NewListener(listen, secret, base), nil
+		}
+		relay := str("relay")
+		if relay == "" {
+			relay = relayFromURL(url)
+		}
+		if relay == "" {
+			return nil, fmt.Errorf("ok: relay address is required (#relay=host:port)")
+		}
+		return okrelay.NewClient(url, relay, secret, base), nil
 	case "script":
 		return newScript(url, params, o)
 	case "direct":

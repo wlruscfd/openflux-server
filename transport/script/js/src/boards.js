@@ -145,6 +145,15 @@ async function authorize() {
   }
 
   var tokenRes = await postAPI(hash, "request-guest-token", { name: name, hash: hash });
+  var tokenBody = null;
+  try { tokenBody = JSON.parse(tokenRes.body); } catch (e) {}
+  var tokenDesc = tokenBody && tokenBody.error && tokenBody.error.description ? String(tokenBody.error.description) : "";
+  if (tokenDesc.indexOf("Presentation not found") !== -1) {
+    throw permanentBoardError("boards: the presentation is gone: " + tokenDesc);
+  }
+  if (tokenDesc.indexOf("Guest mode disabled") !== -1) {
+    throw permanentBoardError("boards: the board refuses guest access: " + tokenDesc);
+  }
   if (tokenRes.status !== 200) throw new Error("request-guest-token status " + tokenRes.status);
 
   var cookies = cookieJar.get();
@@ -172,6 +181,22 @@ function reconnectBackoff(n) {
   if (d > 15000) d = 15000;
   d += Math.floor(Math.random() * (d / 2 + 1));
   return d;
+}
+
+function boardsGoneBackoff(n) {
+  if (n < 1) n = 1;
+  var shift = n - 1;
+  if (shift > 5) shift = 5;
+  var d = 30000 * Math.pow(2, shift);
+  if (d > 15 * 60000) d = 15 * 60000;
+  d += Math.floor(Math.random() * (d / 8 + 1));
+  return d;
+}
+
+function permanentBoardError(msg) {
+  var e = new Error(msg);
+  e.permanentBoard = true;
+  return e;
 }
 
 function writeEventObj(ns, obj) {
@@ -486,10 +511,10 @@ function onSocketMessage(msg) {
 var reconnectAttempt = 0;
 var connectedSince = 0;
 
-function scheduleNextConnect() {
+function scheduleNextConnect(permanent) {
   if (!running) return;
   if (reconnectTimer) return; // one is already pending: a second would open a duplicate session
-  var d = reconnectBackoff(reconnectAttempt);
+  var d = permanent ? boardsGoneBackoff(reconnectAttempt) : reconnectBackoff(reconnectAttempt);
   reconnectAttempt++;
   if (reconnectAttempt > 10) reconnectAttempt = 10;
   reconnectTimer = setTimeout(function () {
@@ -505,7 +530,7 @@ function connectOnce() {
     function (e) {
       if (myGen !== connectGen) return; // superseded
       setState("reconnecting", String(e));
-      scheduleNextConnect();
+      scheduleNextConnect(!!(e && e.permanentBoard));
     }
   );
 }
@@ -558,7 +583,7 @@ var Transport = {
   info: function () {
     return {
       name: "boards",
-      version: "1.1.0",
+      version: "1.1.1",
       cookieDomain: "https://boards.yandex.ru/",
       mtu: 0,
       reliable: false,

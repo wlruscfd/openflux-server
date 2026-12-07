@@ -23,23 +23,10 @@ type nodeKeyResponse struct {
 	// RelayHost/RelayPort are set only when this key is cascaded - present means "relay to this address instead of dialing the real internet yourself".
 	RelayHost *string `json:"relay_host,omitempty"`
 	RelayPort *int    `json:"relay_port,omitempty"`
-	// Warp present means this key's exit dials the internet through that WireGuard peer instead of from the node's own address.
-	Warp *nodeWarpResponse `json:"warp,omitempty"`
-}
-
-type nodeWarpResponse struct {
-	ProfileID     string `json:"profile_id"`
-	PrivateKey    string `json:"private_key"`
-	PeerPublicKey string `json:"peer_public_key"`
-	Endpoint      string `json:"endpoint"`
-	AddressV4     string `json:"address_v4"`
-	AddressV6     string `json:"address_v6,omitempty"`
 }
 
 func (a *App) handleNodeListKeys(w http.ResponseWriter, r *http.Request) {
 	n := nodeFromContext(r.Context())
-
-	a.ensureNodeWarp(r, n.ID)
 
 	keys, err := a.Store.ListActiveKeysForNode(r.Context(), n.ID)
 	if err != nil {
@@ -49,20 +36,10 @@ func (a *App) handleNodeListKeys(w http.ResponseWriter, r *http.Request) {
 
 	out := make([]nodeKeyResponse, 0, len(keys))
 	for _, k := range keys {
-		if k.WarpWanted && k.Warp == nil {
-			continue
-		}
 		var token string
 		if len(k.TokenEnc) > 0 {
 			if t, err := a.Cipher.Decrypt(k.TokenEnc); err == nil {
 				token = t
-			}
-		}
-		var warpCfg *nodeWarpResponse
-		if k.Warp != nil {
-			if priv, err := a.Cipher.Decrypt(k.Warp.PrivateKeyEnc); err == nil {
-				warpCfg = &nodeWarpResponse{ProfileID: k.Warp.ProfileID, PrivateKey: priv, PeerPublicKey: k.Warp.PeerPublicKey,
-					Endpoint: k.Warp.Endpoint, AddressV4: k.Warp.AddressV4, AddressV6: k.Warp.AddressV6}
 			}
 		}
 		out = append(out, nodeKeyResponse{
@@ -76,7 +53,6 @@ func (a *App) handleNodeListKeys(w http.ResponseWriter, r *http.Request) {
 			E2EEncryption:     k.E2EEncryption,
 			RelayHost:         k.RelayHost,
 			RelayPort:         k.RelayPort,
-			Warp:              warpCfg,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -87,6 +63,7 @@ type relayExitKeyResponse struct {
 	// Token derives the relay link's own encryption key (see transport.NewUDPRelayTransport) - this node never sees doc_url/doc_urls, since it never talks to Yandex.
 	Token     string `json:"token"`
 	RelayPort int    `json:"relay_port"`
+	Transport string `json:"transport"`
 }
 
 // handleNodeListRelayKeys is the final-exit half of a cascade: keys whose final_exit_node_id is this node - it opens relay_port and, once a relayed packet decrypts, runs a normal raw-mode exit for it exactly like handleNodeListKeys's keys, just fed by the relay link instead of Yandex.
@@ -110,7 +87,7 @@ func (a *App) handleNodeListRelayKeys(w http.ResponseWriter, r *http.Request) {
 		if token == "" {
 			continue
 		}
-		out = append(out, relayExitKeyResponse{ID: k.ID, Token: token, RelayPort: k.RelayPort})
+		out = append(out, relayExitKeyResponse{ID: k.ID, Token: token, RelayPort: k.RelayPort, Transport: k.Transport})
 	}
 	writeJSON(w, http.StatusOK, out)
 }

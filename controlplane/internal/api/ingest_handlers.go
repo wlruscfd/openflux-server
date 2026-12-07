@@ -178,6 +178,28 @@ func createKeyHandler(a *App, w http.ResponseWriter, r *http.Request, forcedOwne
 			}
 		}
 
+		if req.Transport == "ok" {
+			if k.AssignedNodeID == nil {
+				_ = a.Store.DeleteKey(r.Context(), k.ID)
+				writeError(w, http.StatusConflict, "ok key has no node to listen for it")
+				return
+			}
+			kk, err := a.Store.SetKeyFinalExit(r.Context(), k.ID, k.AssignedNodeID)
+			if err != nil {
+				_ = a.Store.DeleteKey(r.Context(), k.ID)
+				if err == store.ErrNoFinalExitAddress {
+					writeError(w, http.StatusConflict, "the node has no public_address set - set it before creating an ok key")
+					return
+				}
+				writeInternalError(w, r, "allocate ok relay port failed", err)
+				return
+			}
+			k = kk
+			if n, err := a.Store.GetNodeByID(r.Context(), *kk.FinalExitNodeID); err == nil && n.PublicAddress != nil && kk.RelayPort != nil {
+				req.DocURL = withRelayFragment(req.DocURL, *n.PublicAddress, *kk.RelayPort)
+			}
+		}
+
 		created = append(created, createdKey{
 			ID:       k.ID,
 			Token:    token,

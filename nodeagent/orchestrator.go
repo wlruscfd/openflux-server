@@ -14,15 +14,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/p1neappleXpress/OpenFlux/outbound"
+	"github.com/p1neappleXpress/OpenFlux/nodetunnel"
 	"github.com/p1neappleXpress/OpenFlux/transport"
 	"github.com/p1neappleXpress/OpenFlux/transport/avito"
 	"github.com/p1neappleXpress/OpenFlux/transport/cupsonline"
 	"github.com/p1neappleXpress/OpenFlux/transport/mailru"
 	"github.com/p1neappleXpress/OpenFlux/transport/mts"
 	"github.com/p1neappleXpress/OpenFlux/transport/yandex"
-	"github.com/p1neappleXpress/OpenFlux/warp"
-	"github.com/p1neappleXpress/OpenFlux/nodetunnel"
+	"github.com/p1neappleXpress/OpenFlux/transport/okrelay"
 	"github.com/p1neappleXpress/OpenFlux/utils"
 )
 
@@ -69,7 +68,6 @@ type worker struct {
 	e2e           bool
 	token         string
 	cookieHash    string
-	warpFP        string
 
 	lastSent uint64
 	lastRecv uint64
@@ -83,9 +81,6 @@ func (w *worker) driftedFrom(k RemoteKey) bool {
 		return true
 	}
 	if w.e2e && w.token != k.Token {
-		return true
-	}
-	if w.warpFP != warpFingerprint(k) {
 		return true
 	}
 	if len(w.docURLs) != len(k.DocURLs) {
@@ -120,17 +115,6 @@ type Orchestrator struct {
 	startMu      sync.Mutex
 	startRetryAt map[string]time.Time
 
-	proxyKeyFailuresMu sync.Mutex
-	proxyKeyFailures   map[string]int
-	proxyStable        proxyStabilizer
-
-	warpMu sync.Mutex
-	warps  map[string]*warp.Tunnel
-
-	proxyMu        sync.Mutex
-	proxy          *outbound.Manager
-	proxyInstalled bool
-
 	keySession     map[string]string
 	keySessionHash map[string]string
 
@@ -149,7 +133,6 @@ func NewOrchestrator(cfg Config) *Orchestrator {
 		client:           NewControlClient(cfg.ControlURL, cfg.NodeToken),
 		cfg:              cfg,
 		workers:          make(map[string]*worker),
-		warps:            make(map[string]*warp.Tunnel),
 		relayExitWorkers: make(map[string]*relayExitWorker),
 		ports:            portAllocator{rangeSize: rangeSize},
 	}
@@ -202,16 +185,13 @@ func (p *portAllocator) release(idx int) {
 
 func (o *Orchestrator) Run(ctx context.Context) {
 	var wg sync.WaitGroup
-	wg.Add(4)
+	wg.Add(3)
 
 	go func() { defer wg.Done(); o.pollLoop(ctx) }()
 	go func() { defer wg.Done(); o.usageLoop(ctx) }()
 	go func() { defer wg.Done(); o.heartbeatLoop(ctx) }()
-	go func() { defer wg.Done(); o.proxyLoop(ctx) }()
 
 	wg.Wait()
-
-	o.teardownProxy()
 
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -223,7 +203,6 @@ func (o *Orchestrator) Run(ctx context.Context) {
 		o.stopRelayExitWorker(w)
 		delete(o.relayExitWorkers, id)
 	}
-	o.closeWarps(nil)
 }
 
 func (o *Orchestrator) pollLoop(ctx context.Context) {
@@ -551,7 +530,6 @@ func (o *Orchestrator) reconcile(ctx context.Context) {
 		o.workers[k.ID] = w
 		o.mu.Unlock()
 	}
-	o.sweepWarps()
 	o.logSummary()
 }
 
@@ -609,7 +587,12 @@ func (o *Orchestrator) startRelayExitWorker(k RelayExitKey) (*relayExitWorker, e
 		}
 	}
 
-	relay := transport.NewUDPRelayTransport(net.JoinHostPort("0.0.0.0", strconv.Itoa(k.RelayPort)), "", k.Token, false, transport.DefaultConfig())
+	relay := transport.Transport(nil)
+	if k.Transport == "ok" {
+		relay = okrelay.NewListener(net.JoinHostPort("0.0.0.0", strconv.Itoa(k.RelayPort)), k.Token, transport.DefaultConfig())
+	} else {
+		relay = transport.NewUDPRelayTransport(net.JoinHostPort("0.0.0.0", strconv.Itoa(k.RelayPort)), "", k.Token, false, transport.DefaultConfig())
+	}
 	if err := relay.Start(); err != nil {
 		if portIdx >= 0 {
 			o.ports.release(portIdx)
@@ -837,24 +820,10 @@ func (o *Orchestrator) startWorker(k RemoteKey) (*worker, error) {
 	}
 	tun := nodetunnel.NewTCPTunnelMode(trans, true, o.cfg.ExitMode)
 	tun.TuneFor(k.Transport)
-	warpFP := warpFingerprint(k)
-	if k.Warp != nil {
-		wt, werr := o.warpTunnel(k.Warp)
-		if werr != nil {
-			trans.Stop()
-			tun.Close()
-			if portIdx >= 0 {
-				o.ports.release(portIdx)
-			}
-			return nil, fmt.Errorf("key %s: warp: %w", k.ID, werr)
-		}
-		tun.SetOutboundDialer(wt.DialContext)
-	}
 	if portIdx >= 0 {
 		tun.SetPortRange(portStart, portEnd)
 	}
 	return &worker{
-		warpFP:        warpFP,
 		trans:         trans,
 		tun:           tun,
 		docURL:        label,
@@ -984,80 +953,3 @@ func (o *Orchestrator) heartbeatLoop(ctx context.Context) {
 	}
 }
 
-func warpConfig(w *RemoteWarp) warp.Config {
-	return warp.Config{ProfileID: w.ProfileID, PrivateKey: w.PrivateKey, PeerPublicKey: w.PeerPublicKey,
-		Endpoint: w.Endpoint, AddressV4: w.AddressV4, AddressV6: w.AddressV6}
-}
-
-func warpFingerprint(k RemoteKey) string {
-	if k.Warp == nil || k.IsRelayed() {
-		return ""
-	}
-	return warpConfig(k.Warp).Fingerprint()
-}
-
-// warpTunnel shares one WireGuard link per WARP profile across every key that uses it; a key never falls back to the node's own address when the link is down.
-func (o *Orchestrator) warpTunnel(w *RemoteWarp) (*warp.Tunnel, error) {
-	cfg := warpConfig(w)
-	fp := cfg.Fingerprint()
-	o.warpMu.Lock()
-	defer o.warpMu.Unlock()
-	if t, ok := o.warps[fp]; ok {
-		return t, nil
-	}
-	t, err := warp.New(cfg)
-	if err != nil {
-		return nil, err
-	}
-	o.warps[fp] = t
-	go o.watchWarp(fp, t)
-	return t, nil
-}
-
-// watchWarp says in the log, once and plainly, whether the link to Cloudflare carries traffic - a blocked UDP port shows up as slow or missing sites, not as an error.
-func (o *Orchestrator) watchWarp(fp string, t *warp.Tunnel) {
-	for attempt := 1; attempt <= 6; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		ok, rtt, err := t.Probe(ctx)
-		cancel()
-		switch {
-		case err == nil && ok:
-			log.Printf("[WARP] link is up: traffic leaves as WARP, probe took %dms", rtt.Milliseconds())
-			return
-		case err == nil:
-			log.Printf("[WARP] link answers but the traffic is not WARP (attempt %d)", attempt)
-		default:
-			log.Printf("[WARP] no answer through the link (attempt %d): %v - check that this node can send UDP to Cloudflare on port 2408", attempt, err)
-		}
-		o.warpMu.Lock()
-		_, alive := o.warps[fp]
-		o.warpMu.Unlock()
-		if !alive {
-			return
-		}
-		time.Sleep(time.Duration(attempt) * 10 * time.Second)
-	}
-}
-
-func (o *Orchestrator) sweepWarps() {
-	o.mu.Lock()
-	inUse := make(map[string]bool, len(o.workers))
-	for _, w := range o.workers {
-		if w.warpFP != "" {
-			inUse[w.warpFP] = true
-		}
-	}
-	o.mu.Unlock()
-	o.closeWarps(inUse)
-}
-
-func (o *Orchestrator) closeWarps(keep map[string]bool) {
-	o.warpMu.Lock()
-	defer o.warpMu.Unlock()
-	for fp, t := range o.warps {
-		if !keep[fp] {
-			t.Close()
-			delete(o.warps, fp)
-		}
-	}
-}

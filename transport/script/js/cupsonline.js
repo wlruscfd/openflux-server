@@ -165,7 +165,7 @@ Room.prototype.authorizeAt = async function (roomURL, expectId) {
       "Accept-Language": "ru-RU,ru;q=0.9",
     },
   });
-  if (res.status === 404 || res.status === 410) {
+  if (res.status === 403 || res.status === 404 || res.status === 410) {
     throw new RoomGoneError("GET room status " + res.status);
   }
   if (res.status !== 200) throw new Error("GET room status " + res.status);
@@ -705,7 +705,7 @@ var Transport = {
   info: function () {
     return {
       name: "cupsonline",
-      version: "1.1.0",
+      version: "1.1.2",
       mtu: 0,
       reliable: false,
       ordered: false,
