@@ -215,6 +215,12 @@ func (s *StripedTransport) addLane(why string) {
 		return
 	}
 	s.lanesMu.Lock()
+	select {
+	case <-s.done:
+		s.lanesMu.Unlock()
+		return
+	default:
+	}
 	if len(s.lanes) >= s.maxLanes {
 		s.lanesMu.Unlock()
 		return
@@ -609,8 +615,10 @@ func (s *StripedTransport) statsLoop() {
 				break
 			}
 			id := ""
-			if li, ok := lanes[i].(LaneIDer); ok && len(li.LaneID()) >= 4 {
-				id = li.LaneID()[:4]
+			if li, ok := lanes[i].(LaneIDer); ok {
+				if current := li.LaneID(); len(current) >= 4 {
+					id = current[:4]
+				}
 			}
 			dead := ""
 			if ss.laneDead[i] {

@@ -163,7 +163,8 @@ func TestHandleViewIgnoresOwnEchoJunkAndBoardState(t *testing.T) {
 	}
 }
 
-func TestWriterLoopCoalescesIntoOneFrame(t *testing.T) {
+func writerSocket(t *testing.T) (*websocket.Conn, <-chan []byte) {
+	t.Helper()
 	frames := make(chan []byte, 16)
 	upgrader := websocket.Upgrader{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -180,14 +181,115 @@ func TestWriterLoopCoalescesIntoOneFrame(t *testing.T) {
 			frames <- msg
 		}
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 
 	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	defer conn.Close()
+	t.Cleanup(func() { conn.Close() })
+	return conn, frames
+}
 
+func TestPendingHandshakeDoesNotDisconnectOnTraffic(t *testing.T) {
+	conn, frames := writerSocket(t)
+	tr := NewTransport("", transport.DefaultConfig())
+	defer tr.Stop()
+	sess := &mtsSession{Conn: conn}
+	tr.session.Store(sess)
+	tr.flush([][]byte{{1}}, 3)
+	if err := sess.sendJSON(map[string]interface{}{"type": "init"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-frames:
+	case <-time.After(time.Second):
+		t.Fatal("handshake socket was closed")
+	}
+}
+
+func TestReconnectDrainsEveryBatchInOrderWithoutNewTraffic(t *testing.T) {
+	conn, frames := writerSocket(t)
+	tr := NewTransport("", transport.DefaultConfig())
+	defer tr.Stop()
+	tr.batchCount = 2
+	tr.stashReady = make(chan struct{}, 1)
+	tr.flush([][]byte{{1}, {2}, {3}, {4}, {5}}, 15)
+	sess := &mtsSession{Conn: conn}
+	uid := "session"
+	sess.sessionUID.Store(&uid)
+	tr.session.Store(sess)
+	tr.stashReady <- struct{}{}
+	go tr.writerLoop()
+	deadline := time.After(time.Second)
+	for want := byte(1); want <= 5; {
+		select {
+		case raw := <-frames:
+			encoded, _, ok := parseCursorPayload(raw)
+			if !ok {
+				t.Fatalf("invalid frame %s", raw)
+			}
+			frame, err := base64.StdEncoding.DecodeString(encoded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pkts, err := transport.DecodeBatch(frame)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range pkts {
+				if len(p) != 1 || p[0] != want {
+					t.Fatalf("got %v want %d", p, want)
+				}
+				want++
+			}
+		case <-deadline:
+			t.Fatalf("stalled waiting for packet %d", want)
+		}
+	}
+}
+
+func TestRepeatedHandshakeWithQueuedTraffic(t *testing.T) {
+	tr := NewTransport("", transport.DefaultConfig())
+	tr.stashReady = make(chan struct{}, 1)
+	tr.batchCount = 1
+	go tr.writerLoop()
+	defer tr.Stop()
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer c.Close()
+		c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for _, want := range []string{"init", "deskRequest", "boardLoaded", "boardUsersRequest", "fast", "fast"} {
+			var msg mtsEnvelope
+			if err := c.ReadJSON(&msg); err != nil || msg.Type != want {
+				t.Errorf("want %s, got %s: %v", want, msg.Type, err)
+				return
+			}
+			if want == "init" {
+				tr.flush([][]byte{{1}, {2}}, 6)
+				if err := c.WriteJSON(map[string]string{"type": "initResponse", "sessionUID": "local"}); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}
+	}))
+	defer srv.Close()
+	for i := 0; i < 3; i++ {
+		ok, err := tr.dialAndServe(i, mtsInfo{pageOrigin: srv.URL}, "ws"+strings.TrimPrefix(srv.URL, "http"), "local")
+		if !ok || tr.session.Load() != nil {
+			t.Fatalf("session %d: established=%v, error=%v", i, ok, err)
+		}
+	}
+}
+
+func TestWriterLoopCoalescesIntoOneFrame(t *testing.T) {
+	conn, frames := writerSocket(t)
 	sessionUID := "33333333-3333-4333-8333-333333333333"
 	sess := &mtsSession{Info: mtsInfo{token: "tok", guestName: "guest_test"}, Conn: conn}
 	sess.sessionUID.Store(&sessionUID)

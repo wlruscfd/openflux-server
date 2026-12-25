@@ -218,7 +218,7 @@ func main() {
 
 	role := flag.String("role", roleClient, "client | exit | bench-send | bench-sink")
 	inbound := flag.String("inbound", "", "tun | socks5 (client only; default: tun on macOS, socks5 elsewhere)")
-	transportType := flag.String("transport", "yandex", "Transport type (yandex, vyandex, oneme, cupsonline, mailru, telemost)")
+	transportType := flag.String("transport", "yandex", "Transport type (yandex, vyandex, oneme, cupsonline, mailru, telemost, ktalk, dion)")
 	mode := flag.String("mode", "", "Exit-node mode: l3 (default; Linux as root, or Windows as Administrator with WinDivert) or l4 (works everywhere)")
 
 	codec := flag.String("codec", codecBatched, "batched (default, zstd+coalescing) or legacy (per-packet LZ4)")
@@ -306,6 +306,8 @@ TRANSPORT  (single-transport mode)
   -t, --transport=oneme        MAX (VK) over WebRTC.
   -t, --transport=cupsonline   Cups.online interview rooms.
   -t, --transport=telemost     Yandex Telemost conference (--url <link>), striped over several participants.
+  -t, --transport=dion        DION conference (--url <event link>).
+  -t, --transport=ktalk       Kontur.Talk conference (--url <room link>): packets ride the XMPP MUC channel.
   -t, --transport=mailru       Mail.ru Docs over WebSocket.
   -t, --transport=direct       Plain TCP to a self-hosted exit.
   -t, --transport=script       A signed JS (goja) transport. Session only
@@ -939,7 +941,7 @@ DEPRECATED (removed in v2)
 		// Session needs one), or a bench role.
 		// The types the classic path serves; the registry builds them.
 		switch *transportType {
-		case "boards", "vyandex", "yandex", "oneme", "cupsonline", "mailru", "telemost":
+		case "boards", "vyandex", "yandex", "oneme", "cupsonline", "mailru", "telemost", "ktalk", "dion":
 		default:
 			log.Fatalf("Unknown transport type: %s", *transportType)
 		}

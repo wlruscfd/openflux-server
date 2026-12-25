@@ -26,14 +26,14 @@ var bitrixCallFlux []byte
 // transports key on every start (script.New fails closed), so a swapped file
 // on disk cannot run.
 var managedScriptPkgs = map[string][]byte{
-	"bitrix":       bitrixFlux,
-	"pruffme":      pruffmeFlux,
-	"bitrix-call":  bitrixCallFlux,
+	"bitrix":      bitrixFlux,
+	"pruffme":     pruffmeFlux,
+	"bitrix-call": bitrixCallFlux,
 }
 
 func managedTransportSupported(name string) bool {
 	switch name {
-	case "yandex", "yandex_multistream", "boards", "mailru", "mts", "telemost", "cupsonline", "avito", "ok":
+	case "yandex", "yandex_multistream", "boards", "mailru", "mts", "telemost", "ktalk", "dion", "cupsonline", "avito", "ok":
 		return true
 	}
 	return packageIDRe.MatchString(name)
@@ -78,9 +78,13 @@ func newScriptTransport(name, docURL, session string) (transport.Transport, erro
 	if err != nil {
 		return nil, err
 	}
+	key, err := script.ProjectPackageKey(path, name)
+	if err != nil {
+		return nil, err
+	}
 	return registry.New("script", docURL, map[string]interface{}{
 		"path":    path,
-		"pubkey":  script.ForkKeyHex,
+		"pubkey":  key,
 		"name":    name,
 		"session": session,
 	}, registry.Options{Base: transport.DefaultConfig(), IsExit: true})

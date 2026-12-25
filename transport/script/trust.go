@@ -3,6 +3,7 @@ package script
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"strings"
 )
 
@@ -11,7 +12,8 @@ import (
 // is an unknown author the app pins on trust (TOFU). It is a public key, so
 // sharing the literal between the CLI and the gomobile bindings is fine -
 // nothing secret crosses that boundary.
-const OfficialKeyHex = "d8bf9c958b994c2faab886cade5f28213f254911f87abe5e34756a289ae91354"
+const OfficialKeyHex = "b1dbd3215f67227d93e7d06bc32f436d653285abddbfdcc53ab5cc1538af5b8e"
+const previousOfficialKeyHex = "d8bf9c958b994c2faab886cade5f28213f254911f87abe5e34756a289ae91354"
 
 // officialKeys are every key the core treats as the OpenFlux project's own.
 // OfficialKeyHex (the first) is the one packages are signed with today. A
@@ -25,7 +27,20 @@ const OfficialKeyHex = "d8bf9c958b994c2faab886cade5f28213f254911f87abe5e34756a28
 // ForkKeyHex signs the packages of the transports repository this fork follows.
 const ForkKeyHex = "ed9618e50d8377a0c645d225d307cfd9e6a9ef48645e33bd19ebe0a1fde17f44"
 
-var officialKeys = []string{ForkKeyHex, OfficialKeyHex}
+var officialKeys = []string{OfficialKeyHex, ForkKeyHex, previousOfficialKeyHex}
+
+func ProjectPackageKey(path, id string) (string, error) {
+	for _, key := range officialKeys {
+		pub, err := DecodePublicKeyHex(key)
+		if err != nil {
+			continue
+		}
+		if pkg, err := LoadSignedPackage(path, pub); err == nil && pkg.Manifest.EffectiveID() == id {
+			return key, nil
+		}
+	}
+	return "", fmt.Errorf("invalid project signature or package ID for %q", id)
+}
 
 // IsOfficialKey reports whether keyHex is one of the project's own keys.
 func IsOfficialKey(keyHex string) bool {

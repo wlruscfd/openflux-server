@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -31,7 +32,7 @@ const (
 // overlayIDs are the transports this core can run from a package over its
 // built-in implementation; packageOnlyIDs are the script-only ones with no
 // built-in carrier, and the catalog may list more of both for newer apps.
-var overlayIDs = map[string]bool{"mailru": true, "cupsonline": true}
+var overlayIDs = map[string]bool{"mailru": true, "cupsonline": true, "dion": true}
 var packageOnlyIDs = map[string]bool{"bitrix": true, "pruffme": true, "bitrix-call": true}
 
 var validIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -122,8 +123,32 @@ func keyFor(dir, id string) string {
 	return projectKeyHex()
 }
 
+const legacyDionKey = "b38f434eeec13a2eaf7b2660cee05a9dd7b71d2352887e6bf613b76c61c0387e"
+
+func isLegacyDion(path string) bool {
+	data, err := os.ReadFile(path)
+	return err == nil && fmt.Sprintf("%x", sha256.Sum256(data)) == "c9473431a1a2de962ccd118e79c8c7fa00f9e53909f5017430be7239f206d0bb"
+}
+
+func packageKey(path, pin string) string {
+	if pin != script.OfficialKeyHex {
+		return pin
+	}
+	id := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(path), ".prev"), ".flux")
+	if _, custom := readSource(filepath.Dir(path), id); custom {
+		return pin
+	}
+	if key, err := script.ProjectPackageKey(path, id); err == nil {
+		return key
+	}
+	if id == "dion" && isLegacyDion(path) {
+		return legacyDionKey
+	}
+	return pin
+}
+
 func loadPackage(path, keyHex string) (*script.Package, bool) {
-	pub, err := script.DecodePublicKeyHex(keyHex)
+	pub, err := script.DecodePublicKeyHex(packageKey(path, keyHex))
 	if err != nil {
 		return nil, false
 	}
@@ -440,7 +465,7 @@ func TransportsRollback(dir, id string) string {
 	if v, ok := installedVersion(dir, id); ok {
 		os.WriteFile(badPath(dir, id), []byte(v), 0o644)
 	}
-	rep := script.RollbackPackage(dir, id+".flux", keyFor(dir, id))
+	rep := script.RollbackPackage(dir, id+".flux", packageKey(packagePath(dir, id)+".prev", keyFor(dir, id)))
 	if rep.Status != script.UpdateInstalled {
 		os.WriteFile(disabledPath(dir, id), []byte("rolled back"), 0o644)
 	}
@@ -460,6 +485,41 @@ func TransportsSetEnabled(dir, id string, enabled bool) {
 	os.WriteFile(disabledPath(dir, id), []byte("off"), 0o644)
 }
 
+func TransportsSeedDion(dir string, data []byte, key string) bool {
+	if dir == "" || len(data) > packageLimit || key != script.OfficialKeyHex {
+		return false
+	}
+	pub, err := script.DecodePublicKeyHex(key)
+	if err != nil {
+		return false
+	}
+	pkg, err := script.ReadPackage(data)
+	if err != nil || pkg.Verify(pub) != nil || !script.IsDionModule(pkg.Manifest) {
+		return false
+	}
+	if readBad(dir, "dion") == pkg.Manifest.Version {
+		return true
+	}
+	path := packagePath(dir, "dion")
+	source := sourcePath(dir, "dion")
+	if _, err := os.Stat(source); !os.IsNotExist(err) {
+		m, ok := readSource(dir, "dion")
+		if !ok || m.Pubkey != legacyDionKey || len(m.Update) != 0 || !isLegacyDion(path) {
+			return true
+		}
+		if os.Remove(source) != nil {
+			return false
+		}
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		old, ok := loadPackage(path, key)
+		if !ok || !script.IsDionModule(old.Manifest) || script.CompareVersions(pkg.Manifest.Version, old.Manifest.Version) <= 0 {
+			return true
+		}
+	}
+	return script.InstallPackage(dir, "dion.flux", data) == nil
+}
+
 func openPackage(cfg Config, id string) (*script.ScriptTransport, error) {
 	dir := cfg.ScriptsDir
 	if dir == "" || !validIDRe.MatchString(id) {
@@ -468,7 +528,7 @@ func openPackage(cfg Config, id string) (*script.ScriptTransport, error) {
 	if _, off := os.Stat(disabledPath(dir, id)); off == nil {
 		return nil, fmt.Errorf("transport %q is switched off", id)
 	}
-	pub, err := script.DecodePublicKeyHex(keyFor(dir, id))
+	pub, err := script.DecodePublicKeyHex(packageKey(packagePath(dir, id), keyFor(dir, id)))
 	if err != nil {
 		return nil, err
 	}
@@ -479,7 +539,11 @@ func openPackage(cfg Config, id string) (*script.ScriptTransport, error) {
 	if cfg.SessionJar != "" {
 		params["session"] = cfg.SessionJar
 	}
-	return script.New(id, packagePath(dir, id), pub, cfg.DocURL, params, transport.DefaultConfig())
+	st, err := script.New(id, packagePath(dir, id), pub, cfg.DocURL, params, transport.DefaultConfig())
+	if err == nil && id == "dion" && !script.IsDionModule(st.Package().Manifest) {
+		return nil, fmt.Errorf("dion requires a DataChannel package")
+	}
+	return st, err
 }
 
 // overlayScript opens the installed package for id when it may be used: not switched off, verified, and loadable.
@@ -526,7 +590,7 @@ func recordOverlayFailure(dir, id, version string) {
 	os.WriteFile(badPath(dir, id), []byte(version), 0o644)
 	var rep script.UpdateReport
 	if pv, ok := versionAt(packagePath(dir, id)+".prev", keyFor(dir, id)); ok && script.CompareVersions(pv, version) < 0 {
-		rep = script.RollbackPackage(dir, id+".flux", keyFor(dir, id))
+		rep = script.RollbackPackage(dir, id+".flux", packageKey(packagePath(dir, id)+".prev", keyFor(dir, id)))
 	}
 	if rep.Status != script.UpdateInstalled {
 		os.WriteFile(disabledPath(dir, id), []byte(version), 0o644)

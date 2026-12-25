@@ -7,3 +7,4 @@ deploy/node-install.sh text eol=lf
 # Windows leg of OpenFluxDesktop's nightly CI).
 transport/script/js/** -text
 selfupdate/guard.sh text eol=lf
+transport/script/js/*.sig binary

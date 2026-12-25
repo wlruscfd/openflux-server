@@ -121,6 +121,8 @@
 		mailru: 'keys.docUrlMailru',
 		mts: 'keys.docUrlMts',
 		telemost: 'keys.docUrlTelemost',
+		dion: 'keys.docUrlDion',
+		ktalk: 'keys.docUrlKtalk',
 		cupsonline: 'keys.docUrlCups',
 		avito: 'keys.docUrlAvito',
 		bitrix: 'keys.docUrlBitrix',
@@ -136,6 +138,8 @@
 		mailru: 'keys.docUrlPhMailru',
 		mts: 'keys.docUrlPhMts',
 		telemost: 'keys.docUrlPhTelemost',
+		dion: 'keys.docUrlPhDion',
+		ktalk: 'keys.docUrlPhKtalk',
 		cupsonline: 'keys.docUrlPhCups',
 		avito: 'keys.docUrlPhAvito',
 		bitrix: 'keys.docUrlPhBitrix',
@@ -224,7 +228,7 @@
 				doc_url: isMultistream || !docUrl.trim() ? undefined : docUrl.trim(),
 				doc_urls: isMultistream ? parsedDocUrls : undefined,
 				transport: transport || undefined,
-				e2e_encryption: e2eEncryption,
+				e2e_encryption: transport !== 'dion' && transport !== 'ktalk' && e2eEncryption,
 				traffic_limit_bytes: gbToBytes(limitGb),
 				avito_cookies: transport === 'avito' ? avitoCookies.trim() : undefined
 			});
@@ -347,7 +351,7 @@
 			const body: Parameters<typeof api.patchKey>[1] = {
 				label: editLabel.trim(),
 				transport: editTransport,
-				e2e_encryption: editE2e,
+				e2e_encryption: editTransport !== 'dion' && editTransport !== 'ktalk' && editE2e,
 				enabled: editEnabled
 			};
 			const limit = editLimitGb.trim();
@@ -540,6 +544,8 @@
 					<option value="mailru">mailru</option>
 					<option value="mts">mts</option>
 					<option value="telemost">telemost</option>
+					<option value="dion">DION</option>
+					<option value="ktalk">Контур.Толк</option>
 					<option value="cupsonline">cupsonline</option>
 					<option value="avito">avito</option>
 					<option value="bitrix">bitrix</option>
@@ -552,10 +558,12 @@
 				<span class="mb-1.5 block text-xs font-medium text-[var(--of-muted)]">{t('keys.limitGb')}</span>
 				<input class="input" type="number" min="0" step="0.1" bind:value={limitGb} />
 			</label>
-			<label class="flex items-end gap-2 pb-2">
-				<input type="checkbox" class="h-4 w-4" bind:checked={e2eEncryption} />
-				<span class="text-xs font-medium text-[var(--of-muted)]">{t('keys.e2e')}</span>
-			</label>
+			{#if transport !== 'ktalk' && transport !== 'dion'}
+				<label class="flex items-end gap-2 pb-2">
+					<input type="checkbox" class="h-4 w-4" bind:checked={e2eEncryption} />
+					<span class="text-xs font-medium text-[var(--of-muted)]">{t('keys.e2e')}</span>
+				</label>
+			{/if}
 			{#if transport === 'avito'}
 				<div class="space-y-2 sm:col-span-2 lg:col-span-4">
 					<label class="block">
@@ -776,6 +784,8 @@
 					<option value="mailru">mailru</option>
 					<option value="mts">mts</option>
 					<option value="telemost">telemost</option>
+					<option value="dion">DION</option>
+					<option value="ktalk">Контур.Толк</option>
 					<option value="cupsonline">cupsonline</option>
 					<option value="avito">avito</option>
 					<option value="bitrix">bitrix</option>
@@ -806,10 +816,12 @@
 				<span class="mb-1.5 block text-xs font-medium text-[var(--of-muted)]">{t('keys.limitGb')}</span>
 				<input class="input" type="number" min="0" step="0.1" bind:value={editLimitGb} />
 			</label>
-			<label class="flex items-center gap-2">
-				<input type="checkbox" class="h-4 w-4" bind:checked={editE2e} />
-				<span class="text-xs font-medium text-[var(--of-muted)]">{t('keys.e2e')}</span>
-			</label>
+			{#if editTransport !== 'ktalk' && editTransport !== 'dion'}
+				<label class="flex items-center gap-2">
+					<input type="checkbox" class="h-4 w-4" bind:checked={editE2e} />
+					<span class="text-xs font-medium text-[var(--of-muted)]">{t('keys.e2e')}</span>
+				</label>
+			{/if}
 			<label class="flex items-center gap-2">
 				<input type="checkbox" class="h-4 w-4" bind:checked={editEnabled} />
 				<span class="text-xs font-medium text-[var(--of-muted)]">{t('keys.editEnabled')}</span>

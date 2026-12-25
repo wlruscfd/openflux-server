@@ -24,17 +24,10 @@ import (
 // NewTelemostGroup creates n lanes joined to the same conference. The group
 // is also a transport.LaneSource, so the stripe can grow it later.
 func NewTelemostGroup(cookies, conferenceURL string, n int, isExitNode bool, config transport.TransportConfig) *TelemostGroup {
-	g := &TelemostGroup{cookies: cookies, url: conferenceURL, isExit: isExitNode, config: config}
+	g := &TelemostGroup{camera: os.Getenv("TELEMOST_PUBLISH_KIND") == "", cookies: cookies, url: conferenceURL, isExit: isExitNode, config: config}
 	for i := 0; i < n; i++ {
 		g.newLane()
 	}
-	// Peers become eligible for growth only after peerSettle, which no
-	// description event announces - re-evaluate on a clock as well.
-	go func() {
-		for range time.Tick(2 * time.Second) {
-			g.recompute()
-		}
-	}()
 	return g
 }
 
@@ -44,11 +37,15 @@ type TelemostGroup struct {
 	isExit       bool
 	config       transport.TransportConfig
 
-	mu      sync.Mutex
-	lanes   []*TelemostTransport
-	grow    func()
-	growing atomic.Bool
-	silent  map[string]time.Time // peers a lane watched and got nothing from
+	camera   bool
+	running  int
+	done     chan struct{}
+	mu       sync.Mutex
+	assignMu sync.Mutex
+	lanes    []*TelemostTransport
+	grow     func()
+	growing  atomic.Bool
+	silent   map[string]time.Time // peers a lane watched and got nothing from
 }
 
 // Lanes returns the lanes created so far.
@@ -64,14 +61,54 @@ func (g *TelemostGroup) Lanes() []transport.Transport {
 
 func (g *TelemostGroup) newLane() *TelemostTransport {
 	t := NewTelemostTransport(g.cookies, g.url, g.isExit, g.config)
-	if os.Getenv("TELEMOST_PUBLISH_KIND") == "" {
-		t.publishKind = kindCamera // a room has one screen share; lanes are many
-	}
 	g.mu.Lock()
-	t.lane = &stripeLane{group: g, index: len(g.lanes), parts: map[string]tmPart{}, lastReq: -1}
+	t.group = g
+	t.index = len(g.lanes)
 	g.lanes = append(g.lanes, t)
 	g.mu.Unlock()
 	return t
+}
+
+func (g *TelemostGroup) begin() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.running++
+	if g.running != 1 {
+		return
+	}
+	done := make(chan struct{})
+	g.done = done
+	go func() {
+		tick := time.NewTicker(2 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+				g.recompute()
+			}
+		}
+	}()
+}
+
+func (g *TelemostGroup) end() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.running--
+	if g.running == 0 {
+		close(g.done)
+	}
+}
+
+func (g *TelemostGroup) sessionsLocked() []*telemostSession {
+	lanes := make([]*telemostSession, 0, len(g.lanes))
+	for _, l := range g.lanes {
+		if s := l.active.Load(); s != nil && s.IsRunning() {
+			lanes = append(lanes, s)
+		}
+	}
+	return lanes
 }
 
 // NewLane implements transport.LaneSource.
@@ -121,15 +158,25 @@ type slotsView struct {
 // recompute hands each lane a distinct peer to watch: every streaming
 // participant of the room that is not one of our own lanes, in a stable order.
 func (g *TelemostGroup) recompute() {
+	g.assignMu.Lock()
+	defer g.assignMu.Unlock()
+	if g.assignTargets() {
+		g.assignTargets()
+	}
+}
+
+func (g *TelemostGroup) assignTargets() bool {
 	g.mu.Lock()
+	lanes := g.sessionsLocked()
+	count := len(g.lanes)
 	own := map[string]bool{}
-	for _, l := range g.lanes {
+	for _, l := range lanes {
 		if l.peerID != "" {
 			own[l.peerID] = true
 		}
 	}
 	seen := map[string]tmPart{}
-	for _, l := range g.lanes {
+	for _, l := range lanes {
 		l.lane.mu.Lock()
 		for id, p := range l.lane.parts {
 			q := seen[id]
@@ -165,13 +212,12 @@ func (g *TelemostGroup) recompute() {
 	sort.Strings(peers)
 	sort.Strings(quiet)
 	peers = append(peers, quiet...) // the silent ones only if nothing else is left
-	lanes := append([]*TelemostTransport(nil), g.lanes...)
 	grow := g.grow
 	g.mu.Unlock()
 
 	// More peer lanes than ours: one of them is unwatched, so its frames
 	// would be lost. Ask the stripe for another lane (one at a time).
-	if settled > len(lanes) && grow != nil && g.growing.CompareAndSwap(false, true) {
+	if settled > count && grow != nil && g.growing.CompareAndSwap(false, true) {
 		grow()
 	}
 
@@ -232,9 +278,7 @@ func (g *TelemostGroup) recompute() {
 		g.silent[id], marked = time.Now(), true
 	}
 	g.mu.Unlock()
-	if marked {
-		g.recompute()
-	}
+	return marked
 }
 
 // silentAfter is how long a lane may watch a peer and receive nothing before
@@ -244,17 +288,24 @@ const (
 	silentFor   = 90 * time.Second
 )
 
-func (t *TelemostTransport) setStripeTarget(target string) {
+func (t *telemostSession) setStripeTarget(target string) {
 	ln := t.lane
 	ln.mu.Lock()
 	changed := ln.target != target
 	ln.target = target
+	refresh := target != "" && !t.receiving() && time.Since(ln.targetAt) > silentAfter && time.Since(ln.lastAt) > silentAfter
 	if changed {
 		ln.targetAt = time.Now()
+		ln.lastReq = -1
+		refresh = false
 	}
-	needSlots := (target == "") != ln.shutdown
+	if refresh {
+		ln.lastAt = time.Now()
+		ln.lastReq = -1
+	}
+	needSlots := (target == "") != ln.shutdown || refresh
 	ln.mu.Unlock()
-	if !changed {
+	if !changed && !refresh {
 		return
 	}
 	utils.Infof("[Telemost] lane %d -> watching %q", ln.index, short(target))
@@ -280,7 +331,7 @@ func short(id string) string {
 }
 
 // onDescriptions records participants from update/upsert/removeDescription.
-func (t *TelemostTransport) onDescriptions(v interface{}, removed bool) {
+func (t *telemostSession) onDescriptions(v interface{}, removed bool) {
 	ln := t.lane
 	if ln == nil {
 		return
@@ -333,7 +384,7 @@ func (t *TelemostTransport) onDescriptions(v interface{}, removed bool) {
 }
 
 // onSlotsConfig remembers the current layout page and steers toward the target.
-func (t *TelemostTransport) onSlotsConfig(sc interface{}) {
+func (t *telemostSession) onSlotsConfig(sc interface{}) {
 	ln := t.lane
 	if ln == nil {
 		return
@@ -369,7 +420,7 @@ func (t *TelemostTransport) onSlotsConfig(sc interface{}) {
 }
 
 // steerSlots pages the single slot onto the target participant.
-func (t *TelemostTransport) steerSlots() {
+func (t *telemostSession) steerSlots() {
 	ln := t.lane
 	ln.mu.Lock()
 	v, target := ln.view, ln.target
@@ -422,22 +473,22 @@ func (t *TelemostTransport) steerSlots() {
 
 // SetFrameSource implements transport.FramePuller: every tick of the publish
 // clock takes up to max frames from src, after anything queued by Send.
-func (t *TelemostTransport) SetFrameSource(src func(max int) [][]byte) { t.frameSource.Store(&src) }
+func (t *telemostSession) SetFrameSource(src func(max int) [][]byte) { t.frameSource.Store(&src) }
 
 // UplinkLoss is the fraction of our published packets the SFU reported lost
 // in its latest Receiver Report.
-func (t *TelemostTransport) UplinkLoss() float64 { return float64(t.uplinkLoss.Load()) / 256 }
+func (t *telemostSession) UplinkLoss() float64 { return float64(t.uplinkLoss.Load()) / 256 }
 
 // UplinkReceived is the cumulative packet count the SFU reports receiving.
-func (t *TelemostTransport) UplinkReceived() uint64 { return t.sfuGot.Load() }
+func (t *telemostSession) UplinkReceived() uint64 { return t.sfuGot.Load() }
 
 // LaneID is this lane's participant id in the room.
-func (t *TelemostTransport) LaneID() string { return t.peerID }
+func (t *telemostSession) LaneID() string { return t.peerID }
 
 // Watching lists the peer lanes our lanes are currently subscribed to.
 func (g *TelemostGroup) Watching() []string {
 	g.mu.Lock()
-	lanes := append([]*TelemostTransport(nil), g.lanes...)
+	lanes := g.sessionsLocked()
 	g.mu.Unlock()
 	var out []string
 	for _, l := range lanes {
@@ -454,12 +505,12 @@ func (g *TelemostGroup) Watching() []string {
 
 // receiving reports whether the lane's subscription delivered anything lately
 // (a watched peer sends filler many times a second even when idle).
-func (t *TelemostTransport) receiving() bool {
+func (t *telemostSession) receiving() bool {
 	return time.Since(time.Unix(0, t.videoAt.Load())) < 3*time.Second
 }
 
 // laneIndex is the lane's number in its group, -1 outside a group.
-func (t *TelemostTransport) laneIndex() int {
+func (t *telemostSession) laneIndex() int {
 	if t.lane == nil {
 		return -1
 	}

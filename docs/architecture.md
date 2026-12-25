@@ -118,6 +118,7 @@ OpenFlux/
     yandex/                        # Yandex.Docs, Volga, Board, captcha solver
     oneme/                         # MAX Messenger backend
     cupsonline/                    # Cups.online backend
+    dion/                          # DION WebRTC DataChannel (chat signaling only)
     mailru/                        # Mail.ru Docs backend
     phpbox/                        # Client side of the no-VPS PHP exit
     script/                        # Scripted (JS/goja) transport engine - see scripted-transports.md

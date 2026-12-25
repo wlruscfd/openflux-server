@@ -8,6 +8,7 @@ package yandex
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -65,9 +66,9 @@ func roleStr(isExitNode bool) string {
 	return "CLIENT"
 }
 
-// TelemostTransport carries OpenFlux packets over a Yandex Telemost
+// telemostSession carries OpenFlux packets over a Yandex Telemost
 // conference using VP8 keyframes as the wire format.
-type TelemostTransport struct {
+type telemostSession struct {
 	*transport.BaseTransport
 
 	cookies       string
@@ -139,7 +140,6 @@ type TelemostTransport struct {
 
 	trackReady    atomic.Bool
 	shareSSRC     uint32
-	sharePayloadT uint8
 	shareRIDExtID int
 	shareMID      string
 	publishMode   publishMode
@@ -251,8 +251,8 @@ type TelemostUpdateMe struct {
 	UpdateMe map[string]interface{} `json:"updateMe"`
 }
 
-func NewTelemostTransport(cookies, conferenceURL string, isExitNode bool, config transport.TransportConfig) *TelemostTransport {
-	return &TelemostTransport{
+func newTelemostSession(cookies, conferenceURL string, isExitNode bool, config transport.TransportConfig) *telemostSession {
+	return &telemostSession{
 		BaseTransport:    transport.NewBaseTransport(config),
 		cookies:          cookies,
 		conferenceURL:    conferenceURL,
@@ -269,48 +269,9 @@ func NewTelemostTransport(cookies, conferenceURL string, isExitNode bool, config
 	}
 }
 
-func (t *TelemostTransport) Start() error {
-	utils.Debugf("[Telemost] Starting transport...")
-	if err := t.BaseTransport.Start(); err != nil {
-		return err
-	}
-	if t.conferenceURL == "" {
-		t.userID = extractUserIDFromCookie(t.cookies)
-		if t.userID == "" {
-			return fmt.Errorf("failed to extract user ID from cookies")
-		}
-	} else if t.cookies != "" {
-		t.userID = extractUserIDFromCookie(t.cookies)
-	}
-	if err := t.getConnectionInfo(); err != nil {
-		return fmt.Errorf("failed to get connection info: %w", err)
-	}
-	t.connectWS(0)
-	utils.SafeGo("telemost.writer", t.writerLoop)
-	utils.SafeGo("telemost.keepalive", t.keepAliveLoop)
-	utils.Debugf("[Telemost] Start() complete")
-	return nil
-}
-
-func (t *TelemostTransport) Stop() error {
-	t.connMu.Lock()
-	if t.conn != nil {
-		_ = t.conn.Close()
-		t.conn = nil
-	}
-	t.connMu.Unlock()
-	if t.publisherPC != nil {
-		_ = t.publisherPC.Close()
-	}
-	if t.subscriberPC != nil {
-		_ = t.subscriberPC.Close()
-	}
-	t.SetConnected(false)
-	return t.BaseTransport.Stop()
-}
-
-func (t *TelemostTransport) getConnectionInfo() error {
+func (t *telemostSession) getConnectionInfo(ctx context.Context) error {
 	client := telemostHTTPClient()
+	defer client.CloseIdleConnections()
 	var apiURL, method string
 	if t.conferenceURL != "" {
 		encodedURL := url.QueryEscape(t.conferenceURL)
@@ -324,7 +285,7 @@ func (t *TelemostTransport) getConnectionInfo() error {
 	if method == "POST" {
 		reqBody = bytes.NewBufferString("{}")
 	}
-	req, err := http.NewRequest(method, apiURL, reqBody)
+	req, err := http.NewRequestWithContext(ctx, method, apiURL, reqBody)
 	if err != nil {
 		return err
 	}
@@ -352,10 +313,13 @@ func (t *TelemostTransport) getConnectionInfo() error {
 		return err
 	}
 	defer resp.Body.Close()
-	bodyBytes, _ := io.ReadAll(resp.Body)
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
 	utils.Debugf("[Telemost] HTTP %d (%d bytes)", resp.StatusCode, len(bodyBytes))
 	if resp.StatusCode != 200 && resp.StatusCode != 201 {
-		return fmt.Errorf("API returned status %d: %s", resp.StatusCode, string(bodyBytes))
+		return telemostHTTPError(resp.StatusCode)
 	}
 	var connResp TelemostConnectionResponse
 	if err := json.Unmarshal(bodyBytes, &connResp); err != nil {
@@ -369,7 +333,7 @@ func (t *TelemostTransport) getConnectionInfo() error {
 	if connResp.URI != "" {
 		t.conferenceURL = connResp.URI
 	}
-	if ms, ok := connResp.ClientConfiguration["media_server_url"].(string); ok {
+	if ms, ok := connResp.ClientConfiguration["media_server_url"].(string); ok && ms != "" {
 		t.mediaServerURL = ms
 	} else {
 		return fmt.Errorf("no media_server_url in response")
@@ -379,84 +343,39 @@ func (t *TelemostTransport) getConnectionInfo() error {
 	return nil
 }
 
-func (t *TelemostTransport) connectWS(attempt int) {
-	if !t.IsRunning() {
-		return
+func (t *telemostSession) serveWS(ctx context.Context) error {
+	headers := http.Header{}
+	headers.Set("User-Agent", telemostUserAgent)
+	headers.Set("Origin", "https://telemost.yandex.ru")
+	conn, _, err := telemostWSDialer().DialContext(ctx, t.mediaServerURL, headers)
+	if err != nil {
+		return err
 	}
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				utils.Debugf("[Telemost] panic in connectWS: %v", r)
-			}
-		}()
-		headers := http.Header{}
-		headers.Set("User-Agent", telemostUserAgent)
-		headers.Set("Origin", "https://telemost.yandex.ru")
-		utils.Debugf("[Telemost] WS dial -> %s", t.mediaServerURL)
-		conn, resp, err := telemostWSDialer().Dial(t.mediaServerURL, headers)
+	defer conn.Close()
+	t.connMu.Lock()
+	t.conn = conn
+	t.connMu.Unlock()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err := t.sendHello(); err != nil {
+		return err
+	}
+	utils.SafeGo("telemost.writer", t.writerLoop)
+	utils.SafeGo("telemost.keepalive", t.keepAliveLoop)
+	for ctx.Err() == nil {
+		if err := conn.SetReadDeadline(time.Now().Add(60 * time.Second)); err != nil {
+			return err
+		}
+		mt, message, err := conn.ReadMessage()
 		if err != nil {
-			status := 0
-			if resp != nil {
-				status = resp.StatusCode
-			}
-			utils.Debugf("[Telemost] WS dial failed (status %d): %v", status, err)
-			t.scheduleReconnect(attempt)
-			return
+			return err
 		}
-		utils.Debugf("[Telemost] WS connected")
-		t.connMu.Lock()
-		t.conn = conn
-		t.SetConnected(true)
-		t.connMu.Unlock()
-		if err := t.sendHello(); err != nil {
-			utils.Debugf("[Telemost] sendHello: %v", err)
-			_ = conn.Close()
-			t.SetConnected(false)
-			t.scheduleReconnect(attempt)
-			return
+		if mt == websocket.TextMessage {
+			t.handleTextMessage(message)
 		}
-		connectedAt := time.Now()
-		for t.IsRunning() {
-			mt, message, err := conn.ReadMessage()
-			if err != nil {
-				utils.Debugf("[Telemost] read error: %v", err)
-				t.SetConnected(false)
-				_ = conn.Close()
-				if isProviderKick(err) {
-					t.scheduleKickReconnect()
-					return
-				}
-				next := attempt
-				if time.Since(connectedAt) > 15*time.Second {
-					next = -1
-				}
-				t.scheduleReconnect(next)
-				return
-			}
-			if mt == websocket.TextMessage {
-				t.handleTextMessage(message)
-			}
-		}
-	}()
-}
-
-func (t *TelemostTransport) scheduleReconnect(attempt int) {
-	next := attempt + 1
-	if !t.IsRunning() || next >= t.GetConfig().MaxReconnectAttempts {
-		return
 	}
-	d := reconnectBackoff(next)
-	utils.Debugf("[Telemost] reconnect in %v (attempt %d)", d, next)
-	select {
-	case <-time.After(d):
-	case <-t.Done():
-		return
-	}
-	if !t.IsRunning() {
-		return
-	}
-	t.stats.Reconnects.Add(1)
-	t.connectWS(next)
+	return ctx.Err()
 }
 
 // isProviderKick reports the close the SFU sends when it refuses the participant rather than
@@ -470,22 +389,7 @@ func isProviderKick(err error) bool {
 	return closeErr.Code == 4000 || strings.HasPrefix(closeErr.Text, "TIE-")
 }
 
-func (t *TelemostTransport) scheduleKickReconnect() {
-	d := providerKickBackoff()
-	utils.Debugf("[Telemost] provider kicked the session, reconnect in %v", d)
-	select {
-	case <-time.After(d):
-	case <-t.Done():
-		return
-	}
-	if !t.IsRunning() {
-		return
-	}
-	t.stats.Reconnects.Add(1)
-	t.connectWS(0)
-}
-
-func (t *TelemostTransport) writeWSMessage(messageType int, data []byte) error {
+func (t *telemostSession) writeWSMessage(messageType int, data []byte) error {
 	t.wsSendMu.Lock()
 	defer t.wsSendMu.Unlock()
 	t.connMu.RLock()
@@ -494,10 +398,18 @@ func (t *TelemostTransport) writeWSMessage(messageType int, data []byte) error {
 	if conn == nil {
 		return fmt.Errorf("no connection")
 	}
-	return conn.WriteMessage(messageType, data)
+	if err := conn.SetWriteDeadline(time.Now().Add(8 * time.Second)); err != nil {
+		conn.Close()
+		return err
+	}
+	err := conn.WriteMessage(messageType, data)
+	if err != nil {
+		conn.Close()
+	}
+	return err
 }
 
-func (t *TelemostTransport) sendUpdatePublisherTrackDescription() error {
+func (t *telemostSession) sendUpdatePublisherTrackDescription() error {
 	msg := map[string]interface{}{
 		"uid": uuid.New().String(),
 		"updatePublisherTrackDescription": map[string]interface{}{
@@ -526,7 +438,7 @@ func (t *TelemostTransport) sendUpdatePublisherTrackDescription() error {
 //
 // We were sending a hybrid of the two: a real mid together with dcLabel and a
 // populated codecs map, which matches neither shape.
-func (t *TelemostTransport) publisherTrackDescription() map[string]interface{} {
+func (t *telemostSession) publisherTrackDescription() map[string]interface{} {
 	// RTPPublisherTrack: the track rides the video m-line.
 	desc := map[string]interface{}{
 		"mid":            t.shareMID,
@@ -545,7 +457,7 @@ func (t *TelemostTransport) publisherTrackDescription() map[string]interface{} {
 	return desc
 }
 
-func (t *TelemostTransport) sendSDKCodecsInfo() error {
+func (t *telemostSession) sendSDKCodecsInfo() error {
 	msg := map[string]interface{}{
 		"uid": uuid.New().String(),
 		"sdkCodecsInfo": map[string]interface{}{
@@ -585,7 +497,7 @@ func (t *TelemostTransport) sendSDKCodecsInfo() error {
 	return t.writeWSMessage(websocket.TextMessage, data)
 }
 
-func (t *TelemostTransport) sendSetSlots() error {
+func (t *telemostSession) sendSetSlots() error {
 	key := t.slotKey.Add(1)
 	// The slot dimensions tell the SFU how large the subscriber will render each
 	// stream. The SFU sizes the bitrate it forwards to the slot: small
@@ -652,7 +564,7 @@ func (t *TelemostTransport) sendSetSlots() error {
 
 // sendSetSlotsOffset pages the controller's join-order layout, like the web
 // client's setSlotsOffset: slot 0 then shows the participant at that offset.
-func (t *TelemostTransport) sendSetSlotsOffset(off int) error {
+func (t *telemostSession) sendSetSlotsOffset(off int) error {
 	data, _ := json.Marshal(map[string]interface{}{
 		"uid":            uuid.New().String(),
 		"setSlotsOffset": map[string]interface{}{"offset": off},
@@ -666,12 +578,16 @@ func (t *TelemostTransport) sendSetSlotsOffset(off int) error {
 // unless the subscriber refreshes its slot interest; without this a high-rate
 // tunnel stream freezes mid-run (delivery hard-stops, PC stays connected, no
 // RTCP error). Gated by TELEMOST_SLOTS_KEEPALIVE_SEC (0 = off).
-func (t *TelemostTransport) slotsKeepaliveLoop(sec int) {
+func (t *telemostSession) slotsKeepaliveLoop(sec int) {
 	ticker := time.NewTicker(time.Duration(sec) * time.Second)
 	defer ticker.Stop()
 	utils.Debugf("[Telemost] slots keepalive every %ds [%s]", sec, roleStr(t.isExitNode))
 	for t.IsRunning() {
-		<-ticker.C
+		select {
+		case <-t.Done():
+			return
+		case <-ticker.C:
+		}
 		if err := t.sendSetSlots(); err != nil {
 			utils.Debugf("[Telemost] slots keepalive stopped: %v [%s]", err, roleStr(t.isExitNode))
 			return
@@ -682,12 +598,16 @@ func (t *TelemostTransport) slotsKeepaliveLoop(sec int) {
 // pubDescKeepaliveLoop re-sends the publisher track description every `sec`
 // seconds, in case the SFU reclaims the share from the publisher side rather
 // than the subscriber side. Gated by TELEMOST_PUBDESC_KEEPALIVE_SEC (0 = off).
-func (t *TelemostTransport) pubDescKeepaliveLoop(sec int) {
+func (t *telemostSession) pubDescKeepaliveLoop(sec int) {
 	ticker := time.NewTicker(time.Duration(sec) * time.Second)
 	defer ticker.Stop()
 	utils.Debugf("[Telemost] pubdesc keepalive every %ds [%s]", sec, roleStr(t.isExitNode))
 	for t.IsRunning() {
-		<-ticker.C
+		select {
+		case <-t.Done():
+			return
+		case <-ticker.C:
+		}
 		if err := t.sendUpdatePublisherTrackDescription(); err != nil {
 			utils.Debugf("[Telemost] pubdesc keepalive stopped: %v [%s]", err, roleStr(t.isExitNode))
 			return
@@ -695,7 +615,7 @@ func (t *TelemostTransport) pubDescKeepaliveLoop(sec int) {
 	}
 }
 
-func (t *TelemostTransport) sendHello() error {
+func (t *telemostSession) sendHello() error {
 	msg := TelemostHello{
 		UID: uuid.New().String(),
 		Hello: TelemostHelloData{
@@ -777,7 +697,7 @@ func (t *TelemostTransport) sendHello() error {
 	return t.writeWSMessage(websocket.TextMessage, data)
 }
 
-func (t *TelemostTransport) sendUpdateMe() error {
+func (t *telemostSession) sendUpdateMe() error {
 	msg := map[string]interface{}{
 		"uid": uuid.New().String(),
 		"updateMe": map[string]interface{}{
@@ -805,7 +725,7 @@ func (t *TelemostTransport) sendUpdateMe() error {
 	return t.writeWSMessage(websocket.TextMessage, data)
 }
 
-func (t *TelemostTransport) sendAck(uid string) error {
+func (t *telemostSession) sendAck(uid string) error {
 	msg := map[string]interface{}{
 		"uid": uid,
 		"ack": map[string]interface{}{"status": map[string]interface{}{"code": "OK"}},
@@ -815,7 +735,7 @@ func (t *TelemostTransport) sendAck(uid string) error {
 	return t.writeWSMessage(websocket.TextMessage, data)
 }
 
-func (t *TelemostTransport) handleTextMessage(data []byte) {
+func (t *telemostSession) handleTextMessage(data []byte) {
 	var msg map[string]interface{}
 	if err := json.Unmarshal(data, &msg); err != nil {
 		return
@@ -852,6 +772,13 @@ func (t *TelemostTransport) handleTextMessage(data []byte) {
 	}
 
 	if sh, ok := msg["serverHello"].(map[string]interface{}); ok {
+		if t.IsConnected() {
+			if hasUID {
+				t.sendAck(uid)
+			}
+			return
+		}
+		t.SetConnected(true)
 		t.applyServerHello(sh)
 		if hasUID {
 			t.sendAck(uid)
@@ -1027,7 +954,7 @@ func findCandidateValues(v interface{}, path string, depth int) map[string]strin
 	return out
 }
 
-func (t *TelemostTransport) applyServerHello(sh map[string]interface{}) {
+func (t *telemostSession) applyServerHello(sh map[string]interface{}) {
 	// The server states its protocol mode in serverHello: capabilitiesAnswer
 	// says whether sharing rides a DataChannel or plain RTP, slotsMode says
 	// who owns the layout, dataChannelVideoCodec and setActiveCodecs decide
@@ -1234,7 +1161,7 @@ func newTelemostSubscriberAPI() (*webrtc.API, error) {
 	return webrtc.NewAPI(webrtc.WithMediaEngine(mediaEngine), webrtc.WithInterceptorRegistry(ir), webrtc.WithSettingEngine(telemostSettingEngine())), nil
 }
 
-func (t *TelemostTransport) initPublisherPC() error {
+func (t *telemostSession) initPublisherPC() error {
 	iceServers := t.serverConfig.iceServers
 	if len(iceServers) == 0 {
 		iceServers = []webrtc.ICEServer{{URLs: []string{"stun:stun.rtc.yandex.net:3478"}}}
@@ -1279,11 +1206,14 @@ func (t *TelemostTransport) initPublisherPC() error {
 		case webrtc.PeerConnectionStateConnected:
 			t.trackReady.Store(true)
 			utils.Debugf("[Telemost] publisher ready: ssrc=%08x pt=%d ridExt=%d layers=%s [%s]",
-				t.shareSSRC, t.sharePayloadT, t.shareRIDExtID, t.layerDesc(),
+				t.shareSSRC, t.sharingTrack.PayloadType(), t.shareRIDExtID, t.layerDesc(),
 				roleStr(t.isExitNode))
 		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed,
 			webrtc.PeerConnectionStateDisconnected:
 			t.trackReady.Store(false)
+			if state == webrtc.PeerConnectionStateFailed {
+				t.ForceReconnect()
+			}
 		}
 	})
 	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
@@ -1541,7 +1471,7 @@ func logSDPLines(sdpStr, tag string) {
 }
 
 // layerDesc renders the SSRC/RID mapping for debug logs.
-func (t *TelemostTransport) layerDesc() string {
+func (t *telemostSession) layerDesc() string {
 	if t.publishPlan == nil {
 		return "[]"
 	}
@@ -1556,7 +1486,7 @@ func (t *TelemostTransport) layerDesc() string {
 	return "[" + strings.Join(parts, " ") + "]"
 }
 
-func (t *TelemostTransport) handlePublisherAnswer(ans map[string]interface{}) {
+func (t *telemostSession) handlePublisherAnswer(ans map[string]interface{}) {
 	if t.publisherPC == nil {
 		return
 	}
@@ -1584,15 +1514,14 @@ func (t *TelemostTransport) handlePublisherAnswer(ans map[string]interface{}) {
 	// may renumber, and the SDP we sent was hand-edited afterwards.
 	go func() {
 		if t.sharingTrack.WaitBound(5 * time.Second) {
-			t.shareSSRC = uint32(t.sharingTrack.SSRC())
-			t.sharePayloadT = uint8(t.sharingTrack.PayloadType())
-			if t.publishPlan.adoptBoundSSRC(t.shareSSRC) {
+			boundSSRC := uint32(t.sharingTrack.SSRC())
+			if t.publishPlan.adoptBoundSSRC(boundSSRC) {
 				utils.Debugf("[Telemost] WARNING: bound ssrc %08x != ssrc declared in the offer; "+
 					"the SFU is mapping a different stream than the one we transmit on [%s]",
-					t.shareSSRC, roleStr(t.isExitNode))
+					boundSSRC, roleStr(t.isExitNode))
 			}
 			utils.Debugf("[Telemost] publisher bound: ssrc=%08x pt=%d ridExt=%d mode=%s layers=%s [%s]",
-				t.shareSSRC, t.sharePayloadT, t.shareRIDExtID, t.publishMode,
+				boundSSRC, t.sharingTrack.PayloadType(), t.shareRIDExtID, t.publishMode,
 				t.layerDesc(), roleStr(t.isExitNode))
 		} else {
 			utils.Debugf("[Telemost] publisher track never bound [%s]", roleStr(t.isExitNode))
@@ -1638,22 +1567,7 @@ func (t *TelemostTransport) handlePublisherAnswer(ans map[string]interface{}) {
 // connect attempt had given up. Issuing data on the frame clock keeps the
 // whole stream evenly spaced, which is the only shape the SFU's forwarding path
 // has accepted so far.
-// publishFPS is how often runPublisherKeepalive's clock ticks.
-//
-// Raised from the original 30 to directly cut the tunnel's own round-trip
-// latency floor. Each hop a packet takes through this transport waits, on
-// average, half a tick before the next publish tick carries it, and a
-// virtual TCP connection riding on top of two such hops (data one way, the
-// ACK back) has that baked into its own measured RTT. A window-limited TCP
-// connection's throughput is bounded by window/RTT, and gVisor's own
-// receive-window auto-tuning grows the window in proportion to the
-// throughput it has actually observed - so a connection stuck believing its
-// RTT is 100ms+ (30fps's ~33ms per hop, compounding across the handshake and
-// every ACK after it) stays capped in a way no amount of extra sending
-// budget fixes, because that budget was never the bottleneck: real traffic
-// measured nowhere near saturating even the original 30fps*maxFramesPerTick
-// ceiling. 120fps cuts the per-hop wait to under 9ms.
-var publishFPS = envIntDefault("TELEMOST_FPS", 120)
+var publishFPS = envIntDefault("TELEMOST_FPS", 30)
 
 var idlePublishFPS = min(envIntDefault("TELEMOST_IDLE_FPS", 30), publishFPS)
 
@@ -1688,7 +1602,7 @@ var wallClockTS = envOrDefault("TELEMOST_TS_MODE", "wall") == "wall"
 var tsEpoch = time.Now()
 
 // nextShareTS returns the RTP timestamp for the next share frame.
-func (t *TelemostTransport) nextShareTS() uint32 {
+func (t *telemostSession) nextShareTS() uint32 {
 	if !wallClockTS {
 		return t.shareTS.Add(rtpTimestampStep)
 	}
@@ -1705,7 +1619,7 @@ func (t *TelemostTransport) nextShareTS() uint32 {
 	}
 }
 
-func (t *TelemostTransport) runPublisherKeepalive() {
+func (t *telemostSession) runPublisherKeepalive() {
 	if !t.sharingTrack.WaitBound(10 * time.Second) {
 		return
 	}
@@ -1725,7 +1639,10 @@ func (t *TelemostTransport) runPublisherKeepalive() {
 	}
 	sent := 0
 	for range ticker.C {
-		if !t.IsRunning() || !t.trackReady.Load() {
+		if !t.IsRunning() {
+			return
+		}
+		if !t.trackReady.Load() {
 			continue
 		}
 		frames := t.popFrames()
@@ -1874,7 +1791,7 @@ func summarizeMediaDirections(sdpStr string) string {
 // the stream to subscribers is this RTCP: the SDES is how it learns the
 // stream's canonical name, and the periodic SR is how it sees the stream as
 // live rather than a one-off burst.
-func (t *TelemostTransport) runPublisherRTCP() {
+func (t *telemostSession) runPublisherRTCP() {
 	track := t.sharingTrack
 	pc := t.publisherPC
 	if track == nil || pc == nil {
@@ -1940,13 +1857,13 @@ type rtxEntry struct {
 	ok      bool
 }
 
-func (t *TelemostTransport) rtxRemember(hdr rtp.Header, payload []byte) {
+func (t *telemostSession) rtxRemember(hdr rtp.Header, payload []byte) {
 	t.rtxMu.Lock()
 	t.rtxRing[hdr.SequenceNumber%rtxRingSize] = rtxEntry{hdr: hdr, payload: payload, ok: true}
 	t.rtxMu.Unlock()
 }
 
-func (t *TelemostTransport) answerNACKs(b []byte) {
+func (t *telemostSession) answerNACKs(b []byte) {
 	pkts, err := rtcp.Unmarshal(b)
 	if err != nil {
 		return
@@ -1985,7 +1902,7 @@ func (t *TelemostTransport) answerNACKs(b []byte) {
 	}
 }
 
-func (t *TelemostTransport) summarizeRTCP(b []byte) string {
+func (t *telemostSession) summarizeRTCP(b []byte) string {
 	pkts, err := rtcp.Unmarshal(b)
 	if err != nil {
 		return ""
@@ -2020,7 +1937,7 @@ func (t *TelemostTransport) summarizeRTCP(b []byte) string {
 // Pion reports outbound-rtp (what we wrote) and remote-inbound-rtp (the SFU's
 // RTCP RR); the second one is the signal that the SFU is actually ingesting
 // the track rather than silently dropping it.
-func (t *TelemostTransport) logPublisherStats() {
+func (t *telemostSession) logPublisherStats() {
 	for i := 0; i < 8; i++ {
 		time.Sleep(time.Second)
 		pc := t.publisherPC
@@ -2051,7 +1968,7 @@ func (t *TelemostTransport) logPublisherStats() {
 	}
 }
 
-func (t *TelemostTransport) initWebRTC() error {
+func (t *telemostSession) initWebRTC() error {
 	iceServers := t.serverConfig.iceServers
 	if len(iceServers) == 0 {
 		iceServers = []webrtc.ICEServer{{URLs: []string{"stun:stun.rtc.yandex.net:3478"}}}
@@ -2140,6 +2057,9 @@ func (t *TelemostTransport) initWebRTC() error {
 		}
 	})
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		if state == webrtc.PeerConnectionStateFailed {
+			t.ForceReconnect()
+		}
 		utils.Debugf("[Telemost] subscriber PC state=%s [%s]", state, roleStr(t.isExitNode))
 	})
 	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
@@ -2243,7 +2163,7 @@ func removeSSRCGroups(sdpStr string) string {
 	return string(out)
 }
 
-func (t *TelemostTransport) handleSubscriberOffer(offer map[string]interface{}) {
+func (t *telemostSession) handleSubscriberOffer(offer map[string]interface{}) {
 	if t.subscriberPC == nil {
 		if err := t.initWebRTC(); err != nil {
 			utils.Debugf("[Telemost] initWebRTC: %v", err)
@@ -2356,7 +2276,7 @@ func (t *TelemostTransport) handleSubscriberOffer(offer map[string]interface{}) 
 	t.sendSubscriberAnswer(answer.SDP, pcSeq)
 }
 
-func (t *TelemostTransport) sendSubscriberAnswer(sdpStr string, pcSeq int) error {
+func (t *telemostSession) sendSubscriberAnswer(sdpStr string, pcSeq int) error {
 	msg := map[string]interface{}{
 		"uid": uuid.New().String(),
 		"subscriberSdpAnswer": map[string]interface{}{
@@ -2368,7 +2288,7 @@ func (t *TelemostTransport) sendSubscriberAnswer(sdpStr string, pcSeq int) error
 	return t.writeWSMessage(websocket.TextMessage, data)
 }
 
-func (t *TelemostTransport) sendICECandidate(candidate *webrtc.ICECandidate, target string) error {
+func (t *telemostSession) sendICECandidate(candidate *webrtc.ICECandidate, target string) error {
 	init := candidate.ToJSON()
 	seq := t.subSeq.Load()
 	if target == "PUBLISHER" {
@@ -2389,7 +2309,7 @@ func (t *TelemostTransport) sendICECandidate(candidate *webrtc.ICECandidate, tar
 	return t.writeWSMessage(websocket.TextMessage, data)
 }
 
-func (t *TelemostTransport) handleICECandidate(m map[string]interface{}) {
+func (t *telemostSession) handleICECandidate(m map[string]interface{}) {
 	target, _ := m["target"].(string)
 	pc := t.subscriberPC
 	if target == "PUBLISHER" {
@@ -2434,7 +2354,7 @@ type frameEncoder struct {
 	gen keyFrameGenerator
 }
 
-func (t *TelemostTransport) getEncoder() *frameEncoder {
+func (t *telemostSession) getEncoder() *frameEncoder {
 	if t.encoder == nil {
 		var gen keyFrameGenerator
 		switch t.shareCodecMime {
@@ -2456,7 +2376,7 @@ func (e *frameEncoder) GenerateKeyFrame(data []byte) []byte {
 
 // ---- data path ----
 
-func (t *TelemostTransport) Send(data []byte) error {
+func (t *telemostSession) Send(data []byte) error {
 	if !t.IsConnected() {
 		return fmt.Errorf("not connected")
 	}
@@ -2473,7 +2393,7 @@ func (t *TelemostTransport) Send(data []byte) error {
 	}
 }
 
-func (t *TelemostTransport) Stats() transport.TransportStats {
+func (t *telemostSession) Stats() transport.TransportStats {
 	s := t.BaseTransport.Stats()
 	s.BytesSent = t.stats.BytesSent.Load()
 	s.BytesReceived = t.stats.BytesReceived.Load()
@@ -2498,7 +2418,7 @@ func (t *TelemostTransport) Stats() transport.TransportStats {
 // tunnel packet: the length prefix said 64 bytes, the bytes it consumed began
 // with the real packet's own 02 00 00 3c IPv4 header, and the netstack was
 // handed a packet whose version nibble was 0.
-func (t *TelemostTransport) sendFrame(wire []byte) error {
+func (t *telemostSession) sendFrame(wire []byte) error {
 	if len(wire) == 0 {
 		return nil
 	}
@@ -2513,10 +2433,7 @@ func (t *TelemostTransport) sendFrame(wire []byte) error {
 	frame := enc.GenerateKeyFrame(wire)
 
 	ts := t.nextShareTS()
-	pt := t.sharePayloadT
-	if pt == 0 {
-		pt = uint8(t.sharingTrack.PayloadType())
-	}
+	pt := uint8(t.sharingTrack.PayloadType())
 	if pt == 0 {
 		pt = 96
 	}
@@ -2585,14 +2502,11 @@ func (t *TelemostTransport) sendFrame(wire []byte) error {
 // sends is independently a keyframe already (no inter-frame prediction to
 // maintain), once is enough rather than repeating them with every slice the
 // way some real encoders do for mid-stream random access.
-func (t *TelemostTransport) sendH264ParameterSets() error {
+func (t *telemostSession) sendH264ParameterSets() error {
 	if t.sharingTrack == nil || t.publishPlan == nil {
 		return fmt.Errorf("publisher track not ready")
 	}
-	pt := t.sharePayloadT
-	if pt == 0 {
-		pt = uint8(t.sharingTrack.PayloadType())
-	}
+	pt := uint8(t.sharingTrack.PayloadType())
 	ts := t.shareTS.Load()
 	var lastErr error
 	sent := 0
@@ -2621,7 +2535,7 @@ func (t *TelemostTransport) sendH264ParameterSets() error {
 }
 
 // dumpRTP печатает структуру RTP-пакета: заголовок + payload.
-func (t *TelemostTransport) dumpRTP(dir string, pkt *rtp.Packet) {
+func (t *telemostSession) dumpRTP(dir string, pkt *rtp.Packet) {
 	h := pkt.Header
 	rid := ""
 	if ids := h.GetExtensionIDs(); len(ids) > 0 {
@@ -2638,7 +2552,7 @@ func (t *TelemostTransport) dumpRTP(dir string, pkt *rtp.Packet) {
 	}
 }
 
-func (t *TelemostTransport) writerLoop() {
+func (t *telemostSession) writerLoop() {
 	for t.IsRunning() {
 		select {
 		case <-t.Done():
@@ -2668,7 +2582,7 @@ var maxQueuedFrames = envIntDefault("TELEMOST_QUEUE", 4096)
 // enqueueFrame hands a complete wire frame to the publish clock - the video
 // one by default, or the audio one when shareCarrier=="audio" (see
 // enqueueAudioFrames and runAudioPublisherKeepalive).
-func (t *TelemostTransport) enqueueFrame(wire []byte) {
+func (t *telemostSession) enqueueFrame(wire []byte) {
 	if len(wire) == 0 {
 		return
 	}
@@ -2702,8 +2616,7 @@ func (t *TelemostTransport) enqueueFrame(wire []byte) {
 	t.frameMu.Unlock()
 }
 
-// popFrames takes up to maxFramesPerTick buffered frames, oldest first.
-func (t *TelemostTransport) popFrames() [][]byte {
+func (t *telemostSession) popFrames() [][]byte {
 	t.frameMu.Lock()
 	defer t.frameMu.Unlock()
 	n := len(t.frameQueue)
@@ -2719,7 +2632,7 @@ func (t *TelemostTransport) popFrames() [][]byte {
 	return out
 }
 
-func (t *TelemostTransport) queuedFrames() int {
+func (t *telemostSession) queuedFrames() int {
 	t.frameMu.Lock()
 	defer t.frameMu.Unlock()
 	return len(t.frameQueue)
@@ -2735,7 +2648,7 @@ func (t *TelemostTransport) queuedFrames() int {
 const maxAudioFramesPerTick = 12
 
 // enqueueAudioFrames is enqueueFrame's counterpart for the audio carrier.
-func (t *TelemostTransport) enqueueAudioFrames(frags [][]byte) {
+func (t *telemostSession) enqueueAudioFrames(frags [][]byte) {
 	t.audioFrameMu.Lock()
 	defer t.audioFrameMu.Unlock()
 	const maxQueued = 256
@@ -2756,7 +2669,7 @@ func (t *TelemostTransport) enqueueAudioFrames(frags [][]byte) {
 
 // popAudioFrames takes up to maxAudioFramesPerTick buffered fragments,
 // oldest first - popFrames' counterpart for the audio carrier.
-func (t *TelemostTransport) popAudioFrames() [][]byte {
+func (t *telemostSession) popAudioFrames() [][]byte {
 	t.audioFrameMu.Lock()
 	defer t.audioFrameMu.Unlock()
 	n := len(t.audioFrameQueue)
@@ -2786,7 +2699,7 @@ func audioFillerPayload(seq int) []byte {
 // across it rather than bursting them, filler when the queue is empty), at
 // Opus's own native 20ms packetization interval instead of a video frame
 // interval.
-func (t *TelemostTransport) runAudioPublisherKeepalive() {
+func (t *telemostSession) runAudioPublisherKeepalive() {
 	if !t.audioTrack.WaitBound(10 * time.Second) {
 		return
 	}
@@ -2795,7 +2708,10 @@ func (t *TelemostTransport) runAudioPublisherKeepalive() {
 	defer ticker.Stop()
 	sent := 0
 	for range ticker.C {
-		if !t.IsRunning() || !t.trackReady.Load() {
+		if !t.IsRunning() {
+			return
+		}
+		if !t.trackReady.Load() {
 			continue
 		}
 		frames := t.popAudioFrames()
@@ -2823,7 +2739,7 @@ func (t *TelemostTransport) runAudioPublisherKeepalive() {
 // packet (canvas_audio.go) and writes it to the audio track. Unlike
 // sendFrame there are no simulcast layers to loop over - one SSRC, one
 // packet.
-func (t *TelemostTransport) sendAudioFrame(wire []byte) error {
+func (t *telemostSession) sendAudioFrame(wire []byte) error {
 	if len(wire) == 0 {
 		return nil
 	}
@@ -2863,7 +2779,7 @@ func (t *TelemostTransport) sendAudioFrame(wire []byte) error {
 // Bitrate RTCP packet, that this subscriber's downlink can take `bps`. Some
 // SFUs gate the forwarded bitrate on REMB rather than (or in addition to) TWCC;
 // this opens that valve. Our datacenter downlink genuinely handles the value.
-func (t *TelemostTransport) sendREMBLoop(mediaSSRC webrtc.SSRC, bps uint64) {
+func (t *telemostSession) sendREMBLoop(mediaSSRC webrtc.SSRC, bps uint64) {
 	pc := t.subscriberPC
 	if pc == nil {
 		return
@@ -2884,7 +2800,7 @@ func (t *TelemostTransport) sendREMBLoop(mediaSSRC webrtc.SSRC, bps uint64) {
 	}
 }
 
-func (t *TelemostTransport) readSharingVideoTrack(track *webrtc.TrackRemote) {
+func (t *telemostSession) readSharingVideoTrack(track *webrtc.TrackRemote) {
 	utils.Debugf("[Telemost] readSharingVideoTrack STARTED: id=%s codec=%s [%s]",
 		track.ID(), track.Codec().MimeType, roleStr(t.isExitNode))
 	defer func() {
@@ -3002,7 +2918,7 @@ func (t *TelemostTransport) readSharingVideoTrack(track *webrtc.TrackRemote) {
 // whatever media they rode in on. Only the per-packet unwrap differs, and
 // Opus needs far less of it than either video codec: no sync code to find,
 // no bit-packed header to skip, just the one fixed TOC byte.
-func (t *TelemostTransport) readAudioCarrierTrack(track *webrtc.TrackRemote) {
+func (t *telemostSession) readAudioCarrierTrack(track *webrtc.TrackRemote) {
 	utils.Debugf("[Telemost] readAudioCarrierTrack STARTED: id=%s codec=%s [%s]",
 		track.ID(), track.Codec().MimeType, roleStr(t.isExitNode))
 	defer func() {
@@ -3068,7 +2984,7 @@ const defaultPingIntervalMs = 5000
 // telemetryConfiguration.sendingInterval it sends a "telemetry" signaling
 // message carrying getStats() of both PeerConnections as JSON strings.
 // TELEMOST_TELEMETRY=0 disables it.
-func (t *TelemostTransport) telemetryLoop(interval time.Duration) {
+func (t *telemostSession) telemetryLoop(interval time.Duration) {
 	if interval < 2*time.Second {
 		interval = 10 * time.Second
 	}
@@ -3134,15 +3050,22 @@ func (t *TelemostTransport) telemetryLoop(interval time.Duration) {
 	}
 }
 
-func (t *TelemostTransport) keepAliveLoop() {
+func (t *telemostSession) keepAliveLoop() {
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	last := time.Now()
+	unready := last
 	for {
 		select {
 		case <-t.Done():
 			return
 		case <-tick.C:
+			if t.IsConnected() && (!t.publishKind.publishes() || t.trackReady.Load()) {
+				unready = time.Now()
+			} else if time.Since(unready) > 35*time.Second {
+				t.ForceReconnect()
+				return
+			}
 			interval := time.Duration(t.pingIntervalMs.Load()) * time.Millisecond
 			if interval <= 0 {
 				interval = defaultPingIntervalMs * time.Millisecond
@@ -3210,7 +3133,7 @@ func forceRecvonlyVideo(sdpStr string) string {
 // the SFU's video pipeline, so whether the SFU forwards one decides whether the
 // tunnel can ever outgrow the frame rate. It was never wired up on the
 // subscriber side, so a forwarded channel looked identical to no channel at all.
-func (t *TelemostTransport) observeInboundDataChannel(pc *webrtc.PeerConnection) {
+func (t *telemostSession) observeInboundDataChannel(pc *webrtc.PeerConnection) {
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
 		label := dc.Label()
 		utils.Debugf("[Telemost] inbound DataChannel: label=%q [%s]", label, roleStr(t.isExitNode))
@@ -3237,7 +3160,7 @@ func (t *TelemostTransport) observeInboundDataChannel(pc *webrtc.PeerConnection)
 // to carry a sharing payload over this channel. But the only evidence available
 // before this probe was that the channel opened, and opening proves nothing
 // about whether the other participant ever receives what we write.
-func (t *TelemostTransport) runDataChannelProbe() {
+func (t *telemostSession) runDataChannelProbe() {
 	dc := t.sharingDC
 	if dc == nil {
 		utils.Debugf("[Telemost] DC probe: no sharing DataChannel [%s]", roleStr(t.isExitNode))
@@ -3259,7 +3182,7 @@ func (t *TelemostTransport) runDataChannelProbe() {
 	}
 }
 
-func (t *TelemostTransport) ForceReconnect() {
+func (t *telemostSession) ForceReconnect() {
 	t.connMu.Lock()
 	c := t.conn
 	t.connMu.Unlock()

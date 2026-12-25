@@ -27,7 +27,7 @@ import (
 	"strings"
 )
 
-var requireRe = regexp.MustCompile(`require\(\s*(['"])([^'"]+)['"]\s*\)`)
+var requireRe = regexp.MustCompile(`\brequire\(\s*(['"])([^'"]+)['"]\s*\)`)
 
 func main() {
 	entry := flag.String("entry", "", "Entry .js file; its top-level code is emitted unwrapped (e.g. `var Transport = {...}` stays a real global)")

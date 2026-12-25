@@ -4,6 +4,18 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"github.com/p1neappleXpress/OpenFlux/nodeagent"
+	"github.com/p1neappleXpress/OpenFlux/nodetunnel"
+	"github.com/p1neappleXpress/OpenFlux/selfupdate"
+	"github.com/p1neappleXpress/OpenFlux/socks5"
+	"github.com/p1neappleXpress/OpenFlux/transport"
+	"github.com/p1neappleXpress/OpenFlux/transport/cupsonline"
+	"github.com/p1neappleXpress/OpenFlux/transport/mailru"
+	"github.com/p1neappleXpress/OpenFlux/transport/mts"
+	"github.com/p1neappleXpress/OpenFlux/transport/oneme"
+	"github.com/p1neappleXpress/OpenFlux/transport/registry"
+	"github.com/p1neappleXpress/OpenFlux/transport/yandex"
+	"github.com/p1neappleXpress/OpenFlux/utils"
 	_ "github.com/wlynxg/anet"
 	"log"
 	"os"
@@ -12,17 +24,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"github.com/p1neappleXpress/OpenFlux/nodeagent"
-	"github.com/p1neappleXpress/OpenFlux/selfupdate"
-	"github.com/p1neappleXpress/OpenFlux/socks5"
-	"github.com/p1neappleXpress/OpenFlux/transport"
-	"github.com/p1neappleXpress/OpenFlux/transport/cupsonline"
-	"github.com/p1neappleXpress/OpenFlux/transport/mailru"
-	"github.com/p1neappleXpress/OpenFlux/transport/mts"
-	"github.com/p1neappleXpress/OpenFlux/transport/oneme"
-	"github.com/p1neappleXpress/OpenFlux/transport/yandex"
-	"github.com/p1neappleXpress/OpenFlux/nodetunnel"
-	"github.com/p1neappleXpress/OpenFlux/utils"
 )
 
 var (
@@ -48,7 +49,7 @@ func main() {
 	client := flag.Bool("client", false, "Run as client")
 	debug := flag.Bool("debug", false, "Enable verbose debug logging")
 	socksAddr := flag.String("socks5", ":1080", "SOCKS5 address")
-	transportType := flag.String("transport", "yandex", "Transport type (yandex, volga, oneme, yandex_multistream, cupsonline, mailru, boards, mts, telemost)")
+	transportType := flag.String("transport", "yandex", "Transport type (yandex, volga, oneme, yandex_multistream, cupsonline, mailru, boards, mts, telemost, ktalk, dion)")
 	managed := flag.Bool("managed", false, "Exit node only: fetch active keys from a controlplane instance instead of a single --url")
 	controlURL := flag.String("control-url", "", "Managed mode: base URL of the openflux-control service")
 	nodeToken := flag.String("node-token", "", "Managed mode: this node's bearer token from controlplane")
@@ -156,6 +157,12 @@ func main() {
 		trans = wrapCodec(mailru.NewMailruDocsTransport(globalDocUrl, config))
 	case "mts":
 		trans = transport.NewCompressedTransport(mts.NewTransport(globalDocUrl, config))
+	case "ktalk", "dion":
+		conference, buildErr := registry.NewBatchedConference(*transportType, globalDocUrl, registry.Options{Base: config, IsExit: *exitNode})
+		if buildErr != nil {
+			log.Fatal(buildErr)
+		}
+		trans = conference
 	case "telemost":
 		trans = yandex.NewTelemostBatched(globalDocUrl, *exitNode, config)
 	case "yandex_multistream":

@@ -17,9 +17,11 @@ import (
 	"github.com/p1neappleXpress/OpenFlux/transport"
 	"github.com/p1neappleXpress/OpenFlux/transport/avito"
 	"github.com/p1neappleXpress/OpenFlux/transport/cupsonline"
+	"github.com/p1neappleXpress/OpenFlux/transport/dion"
+	"github.com/p1neappleXpress/OpenFlux/transport/ktalk"
 	"github.com/p1neappleXpress/OpenFlux/transport/mailru"
-	"github.com/p1neappleXpress/OpenFlux/transport/oneme"
 	"github.com/p1neappleXpress/OpenFlux/transport/okrelay"
+	"github.com/p1neappleXpress/OpenFlux/transport/oneme"
 	"github.com/p1neappleXpress/OpenFlux/transport/script"
 	"github.com/p1neappleXpress/OpenFlux/transport/yandex"
 )
@@ -49,7 +51,7 @@ type Options struct {
 // existed; moving every user-facing word out of the core is a separate step.
 
 // Types are the transport types New accepts, in the order the apps list them.
-var Types = []string{"yandex", "vyandex", "boards", "mailru", "cupsonline", "avito", "telemost", "oneme", "ok", "direct", "script"}
+var Types = []string{"yandex", "vyandex", "boards", "mailru", "cupsonline", "avito", "telemost", "ktalk", "oneme", "ok", "dion", "direct", "script"}
 
 func relayFromURL(raw string) string {
 	const marker = "#relay="
@@ -62,6 +64,20 @@ func relayFromURL(raw string) string {
 		v = v[:j]
 	}
 	return strings.TrimSpace(v)
+}
+
+func NewBatchedConference(typ, room string, opts Options) (transport.Transport, error) {
+	if typ != "ktalk" && typ != "dion" {
+		return nil, fmt.Errorf("unsupported conference %q", typ)
+	}
+	if strings.TrimSpace(room) == "" {
+		return nil, fmt.Errorf("%s: doc_url is required", typ)
+	}
+	inner, err := New(typ, strings.TrimSpace(room), nil, opts)
+	if err != nil {
+		return nil, err
+	}
+	return transport.NewBatchedTransport(inner), nil
 }
 
 // New builds the raw carrier of the given type. params carries what a type
@@ -106,6 +122,24 @@ func New(typ, url string, params map[string]interface{}, o Options) (transport.T
 		return oneme.NewOneMeTransport(roleParam(params, "exit", o.IsExit), str("token"), uid, base), nil
 	case "telemost":
 		return newTelemost(url, params, o), nil
+	case "ktalk":
+		return ktalk.NewTransport(url, params, base), nil
+	case "dion":
+		if path := os.Getenv("OPENFLUX_DION_MODULE"); path != "" {
+			pub, err := script.DecodePublicKeyHex(strings.TrimSpace(os.Getenv("OPENFLUX_DION_PUBKEY")))
+			if err != nil {
+				return nil, fmt.Errorf("dion: invalid module public key: %w", err)
+			}
+			st, err := script.New("dion", path, pub, url, withRole(params, o.IsExit), base)
+			if err != nil {
+				return nil, err
+			}
+			if st.Package() == nil || !script.IsDionModule(st.Package().Manifest) {
+				return nil, fmt.Errorf("dion: incompatible package")
+			}
+			return st, nil
+		}
+		return dion.NewTransport(url, base, o.IsExit), nil
 	case "ok":
 		secret := str("secret")
 		if secret == "" {

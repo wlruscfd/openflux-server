@@ -25,6 +25,12 @@ const (
 	codecFallbackEvery = time.Second
 )
 
+const (
+	peerFramingUnknown int32 = iota
+	peerFramingBatch
+	peerFramingLegacy
+)
+
 // CodecTransport is the classic (non-Session) mode's codec. It replaces the
 // fixed BatchedTransport / CompressedTransport pair, which had to match on
 // both peers: batched against legacy dropped every packet in silence.
@@ -37,9 +43,6 @@ const (
 // so every frame is decoded whichever framing it uses, and the sending
 // framing follows the peer:
 //
-//   - once the peer has sent a batch frame (an empty one is the probe the
-//     iOS fork's adaptive codec sends), frames go out batched;
-//   - once it has sent only legacy frames, they go out legacy;
 //   - before anything is heard, the preferred framing is used; the
 //     initiating side (the client) switches to the other one when the peer
 //     stays silent, so a peer that decodes only one framing still gets
@@ -53,12 +56,11 @@ type CodecTransport struct {
 	preferred bool // true: batched
 	initiator bool
 
-	batchNow   atomic.Bool // current send framing before the peer is known
-	peerBatch  atomic.Bool
-	peerLegacy atomic.Bool
-	heard      atomic.Bool
-	firstSend  atomic.Int64
-	lastSwitch atomic.Int64
+	batchNow    atomic.Bool // current send framing before the peer is known
+	peerFraming atomic.Int32
+	heard       atomic.Bool
+	firstSend   atomic.Int64
+	lastSwitch  atomic.Int64
 
 	queue         chan []byte
 	lingerMs      int
@@ -177,7 +179,7 @@ func (c *CodecTransport) receive(data []byte) {
 			return
 		}
 		pkts = p
-		if !c.peerBatch.Swap(true) {
+		if c.peerFraming.Swap(peerFramingBatch) != peerFramingBatch {
 			utils.Debugf("[CODEC] peer sends batch-v2 frames: sending batched from now on")
 		}
 	case 0x00, CompressionMarker:
@@ -192,8 +194,12 @@ func (c *CodecTransport) receive(data []byte) {
 			return
 		}
 		pkts = [][]byte{p}
-		if !c.peerLegacy.Swap(true) && !c.peerBatch.Load() {
-			utils.Debugf("[CODEC] peer sends legacy frames: sending legacy until it sends a batch frame")
+		if prev := c.peerFraming.Swap(peerFramingLegacy); prev != peerFramingLegacy {
+			if prev == peerFramingBatch {
+				utils.Debugf("[CODEC] peer switched to legacy frames: sending legacy from now on")
+			} else {
+				utils.Debugf("[CODEC] peer sends legacy frames: sending legacy until it sends a batch frame")
+			}
 		}
 	default:
 		n := c.unknown.Add(1)
@@ -237,10 +243,10 @@ func layeringHint(p []byte) string {
 
 // sendBatch picks the framing for the next frame.
 func (c *CodecTransport) sendBatch() bool {
-	if c.peerBatch.Load() {
+	switch c.peerFraming.Load() {
+	case peerFramingBatch:
 		return true
-	}
-	if c.peerLegacy.Load() {
+	case peerFramingLegacy:
 		return false
 	}
 	if !c.initiator || c.heard.Load() {

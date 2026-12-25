@@ -7,6 +7,8 @@ engine for writing more without touching Go at all - see
 
 ## Native transports
 
+DION and Kontur.Talk use the batched codec on Android and managed nodes. Update both ends together. Both use guest access and conference chat. Use a private test room and avoid sensitive traffic. The optional OpenFlux E2E setting is unavailable for these two transports.
+
 | Type | Carrier | Notes |
 |------|---------|-------|
 | `yandex` | Yandex.Docs (WebSocket) | Default. Solves Yandex's proof-of-work captcha automatically. |
@@ -16,7 +18,9 @@ engine for writing more without touching Go at all - see
 | `avito` | code.avito.ru (ShareDB rooms) | The exit creates the rooms with an Avito account: the cookies attached to the key in the panel (Keys, transport `avito`, which explains how to get them), or the node-wide `NODEAGENT_AVITO_COOKIES` / `NODEAGENT_AVITO_COOKIES_FILE` as a fallback. The exit reports the base64 room list as the key's doc URL. Rooms per key shrink as the node serves more avito keys (16 rooms in total are shared out, at most 4 per direction and key). Room creation and connects follow `OPENFLUX_HOST_RATE` (default `code.avito.ru=4` per second). |
 | `cupsonline` | Cups.online (Centrifugo rooms) | The exit prints a base64 room list; pass it to the client via `--url`, or use it as a key's doc URL. Meant for self-hosting: a room carries roughly 50-100 KB/s, and cups.online refuses new rooms from an address that creates many (HTTP 403), so create the list once and reuse it (`OPENFLUX_CUPS_ROOMS` sets how many rooms). |
 | `mailru` | Mail.ru Docs (WebSocket) | Accepts a bare weblink (`AbCdEfGh1/IjKlMnOp2`) or a full `https://cloud.mail.ru/public/...` URL. |
-| `telemost` | Yandex Telemost (WebRTC video via the SFU) | Pass the conference link `https://telemost.yandex.ru/j/...`. Runs five lanes by default, about 16 Mbit/s each (`OPENFLUX_TELEMOST_LANES=N\|auto`, `OPENFLUX_TELEMOST_MAX_LANES`); publishes at 30 fps while idle (`TELEMOST_IDLE_FPS`). Roughly 3% of a core per lane, so keep clients per key low. No end-to-end encryption layer yet. |
+| `telemost` | Yandex Telemost (WebRTC video via the SFU) | Pass a dedicated conference link. Start the exit first and wait for its publisher to become ready. Five lanes by default (`OPENFLUX_TELEMOST_LANES=N\|auto`, `OPENFLUX_TELEMOST_MAX_LANES`). Active and idle rates default to 30 fps (`TELEMOST_FPS`, `TELEMOST_IDLE_FPS`). An interrupted lane rejoins with a fresh session. Allow time for media subscriptions to recover. No end-to-end encryption layer yet. |
+| `ktalk` | Kontur.Talk | Use a guest-enabled room at `https://<tenant>.ktalk.ru/<room>`. The native transport uses the conference group chat. Use a dedicated room. |
+| `dion` | DION WebRTC DataChannel | Use `https://dion.vc/event/<slug>`. Chat carries signaling only. Traffic requires an open DataChannel. On failure the transport reconnects. |
 | `direct` | Plain TCP to the exit | Sessions only; needs the exit's port reachable from the client. |
 | `script` | Signed JS (goja) transport | Sessions only (needs `--encryption-key-file`); see [scripted-transports.md](scripted-transports.md). |
 

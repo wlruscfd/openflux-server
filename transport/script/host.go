@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	crand "crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/p1neappleXpress/OpenFlux/netbind"
 	"github.com/p1neappleXpress/OpenFlux/transport"
+	"github.com/p1neappleXpress/OpenFlux/transport/ktalktls"
 	"github.com/p1neappleXpress/OpenFlux/utils"
 )
 
@@ -50,6 +52,52 @@ func registerHostAPI(vm *goja.Runtime, t *ScriptTransport) {
 	vm.Set("emit", hostEmit(vm, t))
 	vm.Set("setState", hostSetState(t))
 	vm.Set("raise", hostRaise(vm, t))
+	vm.Set("registerCarrierHost", hostRegisterCarrierHost(t))
+}
+
+func carrierHostName(raw string) string {
+	host := strings.ToLower(strings.TrimSuffix(strings.Trim(strings.TrimSpace(raw), "[]"), "."))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || net.ParseIP(host) != nil {
+		return ""
+	}
+	if strings.ContainsAny(host, " /\\@?#") {
+		return ""
+	}
+	return host
+}
+
+func carrierHostFromArg(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if u, err := url.Parse(raw); err == nil && u.Scheme != "" {
+		raw = u.Hostname()
+	} else if i := strings.IndexAny(raw, "/?#"); i >= 0 {
+		raw = raw[:i]
+	}
+	if h, _, err := net.SplitHostPort(raw); err == nil {
+		raw = h
+	}
+	return carrierHostName(raw)
+}
+
+func carrierHostFromAddress(address string) string {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		host = address
+	}
+	return carrierHostName(host)
+}
+
+func hostRegisterCarrierHost(t *ScriptTransport) func(goja.FunctionCall) goja.Value {
+	return func(call goja.FunctionCall) goja.Value {
+		if host := carrierHostFromArg(call.Argument(0).String()); host != "" {
+			t.carrierHosts.Store(true)
+			transport.RegisterCarrierHost(t.name, host)
+		}
+		return goja.Undefined()
+	}
 }
 
 // ---- text.decode / text.encode ----
@@ -163,9 +211,10 @@ func registerLZ4(vm *goja.Runtime) {
 	vm.Set("lz4", l)
 }
 
-// ---- crypto.sha256 / crypto.solvePow ----
+// ---- crypto.sha256 / crypto.randomBytes / crypto.solvePow ----
 func registerCrypto(vm *goja.Runtime) {
 	c := vm.NewObject()
+	registerSessionCrypto(vm, c)
 	c.Set("sha256", func(call goja.FunctionCall) goja.Value {
 		b, err := bytesArg(vm, call.Argument(0))
 		if err != nil {
@@ -173,6 +222,24 @@ func registerCrypto(vm *goja.Runtime) {
 		}
 		sum := sha256.Sum256(b)
 		return vm.ToValue(vm.NewArrayBuffer(sum[:]))
+	})
+	// randomBytes is the second native exception: a script has no
+	// cryptographically secure source of randomness (Math.random is all
+	// goja offers), and key exchange or AEAD nonces built on it would be
+	// insecure.
+	c.Set("randomBytes", func(call goja.FunctionCall) goja.Value {
+		n := int(call.Argument(0).ToInteger())
+		if n < 0 {
+			n = 0
+		}
+		if n > 1<<16 {
+			n = 1 << 16
+		}
+		buf := make([]byte, n)
+		if _, err := crand.Read(buf); err != nil {
+			panic(vm.NewGoError(err))
+		}
+		return vm.ToValue(vm.NewArrayBuffer(buf))
 	})
 	// solvePow is the one deliberate exception to "everything lives in the
 	// script": a hash-based proof-of-work challenge (Yandex SmartCaptcha's
@@ -279,13 +346,21 @@ func registerBase64(vm *goja.Runtime) {
 // HTTP and WebSocket connections dial through, so a script transport binds
 // to --inbound=tun exactly like every native transport does.
 func (t *ScriptTransport) dialer() *net.Dialer {
-	return netbind.Wrap(&net.Dialer{
-		Timeout:   15 * time.Second,
-		KeepAlive: 30 * time.Second,
-	})
+	d := transport.ProtectedDialer()
+	d.Timeout = 15 * time.Second
+	d.KeepAlive = 30 * time.Second
+	return netbind.Wrap(d)
 }
 
 func (t *ScriptTransport) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	switch network {
+	case "tcp", "tcp4", "tcp6":
+		if !t.carrierHosts.Load() {
+			if host := carrierHostFromAddress(address); host != "" {
+				transport.RegisterCarrierHost(t.name, host)
+			}
+		}
+	}
 	return transport.DialContext(ctx, network, address)
 }
 
@@ -465,6 +540,17 @@ func doFetch(client *http.Client, method, reqURL, body string, headers map[strin
 // transports use 15-20 s).
 const wsWriteTimeout = 20 * time.Second
 
+func (t *ScriptTransport) websocketDialer() websocket.Dialer {
+	dialer := websocket.Dialer{
+		HandshakeTimeout: 15 * time.Second,
+		NetDialContext:   t.dialContext,
+	}
+	if t.usesKTalkTLS() {
+		dialer.TLSClientConfig = ktalktls.Config()
+	}
+	return dialer
+}
+
 func registerWS(vm *goja.Runtime, t *ScriptTransport) {
 	wsObj := vm.NewObject()
 	wsObj.Set("open", func(call goja.FunctionCall) goja.Value {
@@ -490,10 +576,7 @@ func registerWS(vm *goja.Runtime, t *ScriptTransport) {
 
 		promise, resolve, reject := vm.NewPromise()
 		utils.SafeGo("script."+t.name+".ws-dial", func() {
-			dialer := websocket.Dialer{
-				HandshakeTimeout: 15 * time.Second,
-				NetDialContext:   t.dialContext,
-			}
+			dialer := t.websocketDialer()
 			conn, resp, err := dialer.Dial(reqURL, headers)
 			t.loop.RunOnLoop(func(vm *goja.Runtime) {
 				if err != nil {

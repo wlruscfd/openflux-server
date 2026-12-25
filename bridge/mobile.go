@@ -16,10 +16,12 @@ import (
 	"github.com/p1neappleXpress/OpenFlux/transport"
 	"github.com/p1neappleXpress/OpenFlux/transport/avito"
 	"github.com/p1neappleXpress/OpenFlux/transport/cupsonline"
+	"github.com/p1neappleXpress/OpenFlux/transport/dion"
 	"github.com/p1neappleXpress/OpenFlux/transport/mailru"
 	"github.com/p1neappleXpress/OpenFlux/transport/mts"
-	"github.com/p1neappleXpress/OpenFlux/transport/oneme"
 	"github.com/p1neappleXpress/OpenFlux/transport/okrelay"
+	"github.com/p1neappleXpress/OpenFlux/transport/oneme"
+	"github.com/p1neappleXpress/OpenFlux/transport/registry"
 	"github.com/p1neappleXpress/OpenFlux/transport/yandex"
 	"github.com/p1neappleXpress/OpenFlux/utils"
 )
@@ -52,14 +54,14 @@ type Config struct {
 
 	DocURLs []string `json:"doc_urls,omitempty"`
 
-	KeyToken string `json:"key_token,omitempty"`
+	KeyToken    string `json:"key_token,omitempty"`
 	OKAuthToken string `json:"ok_auth_token,omitempty"`
 	OKCookies   string `json:"ok_cookies,omitempty"`
 
 	// ScriptsDir holds the dynamic transport packages; empty means the built-in transports only.
-	ScriptsDir string `json:"scripts_dir,omitempty"`
+	ScriptsDir   string `json:"scripts_dir,omitempty"`
 	AvitoCookies string `json:"avito_cookies,omitempty"`
-	ScriptID string `json:"script_id,omitempty"`
+	ScriptID     string `json:"script_id,omitempty"`
 	// GuestTokens carries the profile's own guest session (userToken|callToken) for
 	// dynamic script transports; it reaches the script as the "tokens" param.
 	GuestTokens string `json:"tokens,omitempty"`
@@ -403,12 +405,31 @@ func buildTransport(cfg Config, transportConfig transport.TransportConfig) (tran
 		if err != nil {
 			return nil, err
 		}
+		if cfg.ScriptID == "dion" {
+			if cfg.E2EEncryption || strings.TrimSpace(cfg.DocURL) == "" {
+				return nil, fmt.Errorf("dion requires a room link and does not support e2e_encryption")
+			}
+			return transport.NewBatchedTransport(st), nil
+		}
 		return wrapGeneric(st, cfg), nil
 	case "avito":
 		if cfg.DocURL == "" {
 			return nil, fmt.Errorf("doc_url is required")
 		}
 		return transport.NewStripedRoom(avito.NewAvitoTransport(cfg.DocURL, transportConfig, cfg.AvitoCookies, true)), nil
+	case "ktalk", "dion":
+		if cfg.E2EEncryption {
+			return nil, fmt.Errorf("%s does not support e2e_encryption", t)
+		}
+		if t == "dion" {
+			room := strings.TrimSpace(cfg.DocURL)
+			if room == "" {
+				return nil, fmt.Errorf("dion: doc_url is required")
+			}
+			cfg.DocURL = room
+			return withOverlay(cfg, t, func() transport.Transport { return dion.NewTransport(room, transportConfig, false) }, func(inner transport.Transport) transport.Transport { return transport.NewBatchedTransport(inner) }), nil
+		}
+		return registry.NewBatchedConference(t, cfg.DocURL, registry.Options{Base: transportConfig})
 	case "telemost":
 		if cfg.DocURL == "" {
 			return nil, fmt.Errorf("doc_url is required")

@@ -274,22 +274,39 @@ func (t *Transport) writerLoop() {
 		select {
 		case <-t.done:
 			return
+		default:
+		}
+
+		if sess := t.session.Load(); sess != nil && sess.sessionUID.Load() != nil {
+			t.stashMu.Lock()
+			for len(t.stash) > 0 && len(batch) < t.batchCount && size < t.batchBytes {
+				p := t.stash[0]
+				t.stash[0] = nil
+				t.stash = t.stash[1:]
+				t.stashLen -= len(p)
+				add(p)
+			}
+			t.stashMu.Unlock()
+			if len(batch) > 0 {
+				if !t.sendBatch(sess, batch, size) {
+					t.stashMu.Lock()
+					t.stash = append(append([][]byte(nil), batch...), t.stash...)
+					t.stashLen += size - 2*len(batch)
+					t.stashMu.Unlock()
+				}
+				reset()
+				continue
+			}
+		}
+
+		select {
+		case <-t.done:
+			return
 		case p := <-t.out:
 			add(p)
 		case <-t.stashReady:
+			continue
 		}
-
-		t.stashMu.Lock()
-		taken := 0
-		for taken < len(t.stash) && len(batch) < t.batchCount && size < t.batchBytes {
-			add(t.stash[taken])
-			t.stashLen -= len(t.stash[taken])
-			taken++
-		}
-		if taken > 0 {
-			t.stash = append([][]byte(nil), t.stash[taken:]...)
-		}
-		t.stashMu.Unlock()
 
 	drain:
 		for len(batch) < t.batchCount && size < t.batchBytes {
@@ -328,7 +345,6 @@ func (t *Transport) writerLoop() {
 			continue
 		}
 		t.flush(batch, size)
-		t.recordFlush(len(batch), size)
 		reset()
 	}
 }
@@ -364,10 +380,15 @@ func (t *Transport) recordFlush(packets, size int) {
 
 func (t *Transport) flush(batch [][]byte, size int) {
 	s := t.session.Load()
-	if s == nil || s.Conn == nil {
+	t.stashMu.Lock()
+	backlog := len(t.stash) > 0
+	t.stashMu.Unlock()
+	if backlog || s == nil || s.Conn == nil || s.sessionUID.Load() == nil || !t.sendBatch(s, batch, size) {
 		t.stashPackets(batch, size)
-		return
 	}
+}
+
+func (t *Transport) sendBatch(s *mtsSession, batch [][]byte, size int) bool {
 	frame := transport.EncodeBatch(batch)
 	if t.tracePackets.Load() {
 		utils.Debugf("[MTS-FRAME] %d bytes packets=%d | frame=%s pkt0=%s",
@@ -375,11 +396,13 @@ func (t *Transport) flush(batch [][]byte, size int) {
 	}
 	if err := t.sendCursor(s, frame); err != nil {
 		utils.Debugf("[MTS] cursor send: %v", err)
-		t.stashPackets(batch, size)
-		t.ForceReconnect()
-		return
+		t.session.CompareAndSwap(s, nil)
+		s.Conn.Close()
+		return false
 	}
 	t.RecordSend(size)
+	t.recordFlush(len(batch), size)
+	return true
 }
 
 func (t *Transport) stashPackets(batch [][]byte, size int) {
@@ -632,6 +655,7 @@ func (t *Transport) connectLoop(boardUID string) {
 		t.SetConnected(false)
 		if established {
 			t.RecordReconnect()
+			attempt = 0
 		}
 
 		delay := reconnectBackoff(attempt)
@@ -789,7 +813,13 @@ func (t *Transport) dialAndServe(attempt int, info mtsInfo, base, alias string) 
 
 	sess := &mtsSession{Info: info, Conn: conn}
 	t.session.Store(sess)
-	defer t.session.Store(nil)
+	defer conn.Close()
+	defer t.session.CompareAndSwap(sess, nil)
+	select {
+	case <-t.done:
+		return false, nil
+	default:
+	}
 
 	if err := t.handshake(sess); err != nil {
 		conn.Close()
@@ -848,7 +878,6 @@ func (t *Transport) handshake(sess *mtsSession) error {
 	if err != nil {
 		return fmt.Errorf("init response: %w", err)
 	}
-	sess.sessionUID.Store(&sessionUID)
 	utils.Debugf("[MTS] session established: %s", shortStr(sessionUID, 8))
 
 	if err := sess.sendJSON(map[string]interface{}{"type": "deskRequest", "desc_uid": sess.Info.boardUID}); err != nil {
@@ -862,6 +891,7 @@ func (t *Transport) handshake(sess *mtsSession) error {
 	}
 
 	_ = conn.SetReadDeadline(time.Time{})
+	sess.sessionUID.Store(&sessionUID)
 	return nil
 }
 
@@ -950,7 +980,7 @@ func (t *Transport) pingLoop(sess *mtsSession, stop chan struct{}) {
 		case <-tick.C:
 			if err := sess.sendJSON(map[string]interface{}{"type": "pingRequest"}); err != nil {
 				utils.Debugf("[MTS] ping failed, forcing reconnect: %v", err)
-				t.ForceReconnect()
+				sess.Conn.Close()
 				return
 			}
 		}

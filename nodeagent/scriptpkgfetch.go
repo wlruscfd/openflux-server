@@ -103,12 +103,7 @@ func fetchScriptPackage(name string) (string, error) {
 	if err := os.WriteFile(tmp, pkgRaw, 0o644); err != nil {
 		return "", err
 	}
-	pub, err := script.DecodePublicKeyHex(script.ForkKeyHex)
-	if err != nil {
-		os.Remove(tmp)
-		return "", err
-	}
-	if _, err := script.LoadSignedPackage(tmp, pub); err != nil {
+	if _, err := script.ProjectPackageKey(tmp, name); err != nil {
 		os.Remove(tmp)
 		return "", fmt.Errorf("package: signature: %w", err)
 	}

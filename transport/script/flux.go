@@ -47,7 +47,7 @@ type PackageManifest struct {
 
 // APIVersion is the host-API generation this core implements. A package
 // declaring a newer one is refused instead of half-running.
-const APIVersion = 1
+const APIVersion = 2
 
 // EffectiveID is the id the package is filed and updated under.
 func (m PackageManifest) EffectiveID() string {
@@ -317,4 +317,8 @@ func writeZipEntry(zw *zip.Writer, name string, data []byte, method uint16) erro
 	}
 	_, err = w.Write(data)
 	return err
+}
+
+func IsDionModule(m PackageManifest) bool {
+	return m.EffectiveID() == "dion" && m.EffectiveWire() == 2 && m.EffectiveAPI() == 2
 }

@@ -1,5 +1,9 @@
 # Scripted (JS) transports
 
+Host API 2 adds negotiated WebRTC channels via `createDataChannel(label, {negotiated: true, id: 1024})` and `pc.localSDP()` for the description after ICE gathering. API 1 packages remain supported. `crypto.newP256()` provides a publicKey buffer and deriveAESGCM(peerPublicKey). The returned object seals and opens byte buffers with AES-256-GCM using ECDH and HKDF-SHA256 with empty salt and info. Each seal includes a fresh 12-byte nonce before the ciphertext and tag.
+
+DION uses API 2 and wire 2. On the node, set `OPENFLUX_DION_MODULE` to a signed .flux path and `OPENFLUX_DION_PUBKEY` to the trusted hex public key to select the script at startup. An invalid configured package fails closed. Leave the path unset for native DION. Both implementations require a WebRTC DataChannel.
+
 `transport/script` hosts JS-defined transports inside a per-transport
 [goja](https://github.com/dop251/goja) runtime. A script transport is one
 signed `.js` file (or a signed `.flux` package) that implements an entire
@@ -39,6 +43,13 @@ any of this ever runs:
   `send`/`close`/`onmessage`/`onclose`, dispatched onto the script's own
   event loop so JS never blocks on I/O. `opts.readTimeoutMs` fires `onclose`
   on a silent connection instead of hanging forever.
+- `registerCarrierHost(host)` - declares a hostname or URL host as an
+  address of this script transport so carrier routing can associate it with
+  the transport's carrier (`bitrix` and other known carriers only; a dynamic
+  host cannot take over another carrier's host). HTTP and WebSocket
+  connections of script transports go through the same `transport.DialContext`
+  hook as native transports. A script that does not call this keeps the
+  legacy behavior of registering each host it actually dials.
 - `udp.open(addr, opts?)` - a dialed (fixed-remote) UDP datagram socket,
   same shape as `ws.open`'s socket.
 - `httpserver.listen(handler, port?)` - **a script's own setup/mini-app
@@ -54,8 +65,10 @@ any of this ever runs:
   `scopeCookiesToParentDomain` is set - needed when a captcha/login solve
   on one subdomain must reach a sibling subdomain).
 - `base64`, `text` (encode/decode), `url.parse`, `gzip`, `lz4.decompressBlock`,
-  `crypto.sha256` - generic codecs so a script's own wire format doesn't
-  need a hand-rolled JS implementation.
+  `crypto.sha256`, `crypto.randomBytes(n)` - generic codecs so a script's own
+  wire format doesn't need a hand-rolled JS implementation. `randomBytes` is
+  the only secure randomness a script can get (goja itself offers just
+  `Math.random`), so any key exchange or AEAD nonce must take it from here.
 - `crypto.solvePow(prefixHex, complexity)` - the one hot loop that stays
   native: Yandex SmartCaptcha's proof-of-work needs millions of SHA-256
   attempts, and a Go<->JS call per attempt would dwarf the cost of the hash

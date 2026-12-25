@@ -1,10 +1,10 @@
 package script
 
 import (
-	"log"
-
 	"github.com/dop251/goja"
 	"github.com/pion/webrtc/v4"
+
+	"github.com/p1neappleXpress/OpenFlux/transport/internal/rtcnet"
 )
 
 // registerWebRTC exposes a minimal PeerConnection/DataChannel surface backed
@@ -43,7 +43,13 @@ func newPeerConnectionJS(vm *goja.Runtime, t *ScriptTransport, call goja.Functio
 		}
 	}
 
-	pc, err := webrtc.NewPeerConnection(config)
+	network, err := rtcnet.New()
+	if err != nil {
+		panic(vm.NewGoError(err))
+	}
+	var settings webrtc.SettingEngine
+	settings.SetNet(network)
+	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(settings)).NewPeerConnection(config)
 	if err != nil {
 		panic(vm.NewGoError(err))
 	}
@@ -52,13 +58,6 @@ func newPeerConnectionJS(vm *goja.Runtime, t *ScriptTransport, call goja.Functio
 	obj := vm.NewObject()
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		// candidate inventory in the engine log: on a phone this is the only way to see
-		// whether srflx/relay candidates exist at all (mDNS host names are useless remotely).
-		if c != nil {
-			t.loop.RunOnLoop(func(vm *goja.Runtime) {
-				log.Printf("[WEBRTC] candidate: %s", c.ToJSON().Candidate)
-			})
-		}
 		t.loop.RunOnLoop(func(vm *goja.Runtime) {
 			fn, ok := goja.AssertFunction(obj.Get("onicecandidate"))
 			if !ok {
@@ -109,6 +108,15 @@ func newPeerConnectionJS(vm *goja.Runtime, t *ScriptTransport, call goja.Functio
 		label := call.Argument(0).String()
 		init := &webrtc.DataChannelInit{}
 		if o, ok := call.Argument(1).(*goja.Object); ok {
+			if v := o.Get("negotiated"); v != nil && v.ToBoolean() {
+				id := o.Get("id")
+				if id == nil || goja.IsUndefined(id) || goja.IsNull(id) || id.ToInteger() < 0 || id.ToInteger() > 65534 || float64(id.ToInteger()) != id.ToFloat() {
+					panic(vm.NewTypeError("negotiated channel requires id 0..65534"))
+				}
+				n, negotiated := uint16(id.ToInteger()), true
+				init.ID = &n
+				init.Negotiated = &negotiated
+			}
 			if v := o.Get("ordered"); v != nil && !goja.IsUndefined(v) {
 				ordered := v.ToBoolean()
 				init.Ordered = &ordered
@@ -149,6 +157,12 @@ func newPeerConnectionJS(vm *goja.Runtime, t *ScriptTransport, call goja.Functio
 		return goja.Undefined()
 	})
 
+	obj.Set("localSDP", func() string {
+		if d := pc.LocalDescription(); d != nil {
+			return d.SDP
+		}
+		return ""
+	})
 	obj.Set("createOffer", func(call goja.FunctionCall) goja.Value {
 		promise, resolve, reject := vm.NewPromise()
 		desc, err := pc.CreateOffer(nil)

@@ -2,9 +2,9 @@ package nodetunnel
 
 import (
 	"bytes"
-	"net"
 	"fmt"
 	"log"
+	"net"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -27,34 +27,14 @@ type rawSocketCore struct {
 	sendFd, recvFd, recvUDPFd int
 	localIP                   [4]byte
 
-	outgoingSYNs sync.Map // seq uint32 -> time.Time (sent-at, swept by sweepStaleSYNs)
-	activePorts  sync.Map // port uint16 -> activePortBinding
-	portGen      atomic.Uint64
+	flows rawFlows
 }
 
-// activePortBinding pairs the owning worker with a generation tag so a delayed FIN/RST eviction can tell "still this connection" from "this port got reused since" and skip the delete in the latter case.
-type activePortBinding struct {
-	owner *RawSocketEndpoint
-	gen   uint64
-}
-
-// portCloseGrace: TCP allows half-close - the side that sent FIN can still be waiting on the peer's own data/FIN - so evicting the port the instant we relay our own FIN/RST out would drop a real, still-expected reply as "port not active". Delaying the evict gives that tail traffic a window to still get through.
-const portCloseGrace = 2 * time.Second
-
-// syn2Ack is how long an outgoing SYN waits for a reply before sweepStaleSYNs treats it as dead - a refused (RST) or blackholed connect never hits the SYN-ACK delete path, so without this the map leaks one entry per failed dial forever, node-wide.
-const synStaleAfter = 30 * time.Second
-
-func (c *rawSocketCore) sweepStaleSYNs() {
-	ticker := time.NewTicker(10 * time.Second)
+func (c *rawSocketCore) sweepFlows() {
+	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
-	for range ticker.C {
-		cutoff := time.Now().Add(-synStaleAfter)
-		c.outgoingSYNs.Range(func(key, value any) bool {
-			if sentAt, ok := value.(time.Time); ok && sentAt.Before(cutoff) {
-				c.outgoingSYNs.Delete(key)
-			}
-			return true
-		})
+	for now := range ticker.C {
+		c.flows.prune(nil, now)
 	}
 }
 
@@ -94,7 +74,7 @@ func getSharedRawCore() (*rawSocketCore, error) {
 			for i := 0; i < n; i++ {
 				go sharedRawCore.readLoop(sharedRawCore.recvUDPFd, 17)
 			}
-			go sharedRawCore.sweepStaleSYNs()
+			go sharedRawCore.sweepFlows()
 		}
 	})
 	return sharedRawCore, sharedRawCoreErr
@@ -187,30 +167,9 @@ func (c *rawSocketCore) readLoop(fd int, wantProto byte) {
 		protocol := buf[9]
 
 		if protocol == wantProto && bytes.Equal(buf[16:20], c.localIP[:]) {
-			ipHeaderLenIn := int(buf[0]&0x0F) * 4
-			// This raw socket sees every TCP/UDP packet on the host, not just tunnel traffic - a
-			// stray or spoofed packet declaring an IHL bigger than what actually arrived would
-			// otherwise panic the slice below and take down the whole process, every key at once.
-			if ipHeaderLenIn < 20 || n-ipHeaderLenIn < 20 {
+			owner := c.flows.inbound(buf[:n])
+			if owner == nil {
 				continue
-			}
-			l4In := buf[ipHeaderLenIn:n]
-			dstPort := uint16(l4In[2])<<8 | uint16(l4In[3])
-
-			v, active := c.activePorts.Load(dstPort)
-			if !active {
-				continue
-			}
-			owner := v.(activePortBinding).owner
-
-			if protocol == 6 && l4In[13] == 0x12 {
-				ackNum := uint32(l4In[8])<<24 | uint32(l4In[9])<<16 | uint32(l4In[10])<<8 | uint32(l4In[11])
-				synSeq := ackNum - 1
-
-				if _, ok := c.outgoingSYNs.Load(synSeq); !ok {
-					continue
-				}
-				c.outgoingSYNs.Delete(synSeq)
 			}
 
 			pktCopy := make([]byte, n)
@@ -220,7 +179,7 @@ func (c *rawSocketCore) readLoop(fd int, wantProto byte) {
 
 			pktCopy[10] = 0
 			pktCopy[11] = 0
-			ipChecksumVal := network.IPChecksum(pktCopy[:20])
+			ipChecksumVal := network.IPChecksum(pktCopy[:int(pktCopy[0]&15)*4])
 			pktCopy[10] = byte(ipChecksumVal >> 8)
 			pktCopy[11] = byte(ipChecksumVal & 0xFF)
 
@@ -269,20 +228,24 @@ func (e *RawSocketEndpoint) SetTransportSender(sendFunc func([]byte)) {
 func (e *RawSocketEndpoint) WritePackets(pkts stack.PacketBufferList) (int, tcpip.Error) {
 	n := 0
 	for _, pkt := range pkts.AsSlice() {
-		ipPacket := pkt.ToView().ToSlice()
+		view := pkt.ToView()
+		ipPacket := view.ToSlice()
+		view.Release()
 		// 28 = IP(20)+UDP(8): the threshold follows the shortest protocol carried; the former 40 (IP+TCP) would silently drop short client datagrams.
 		if len(ipPacket) < 28 {
 			continue
 		}
 
-		pktCopy := make([]byte, len(ipPacket))
-		copy(pktCopy, ipPacket)
+		pktCopy := ipPacket
+		if !e.core.flows.outbound(e, pktCopy) {
+			continue
+		}
 
 		copy(pktCopy[12:16], e.core.localIP[:])
 
 		pktCopy[10] = 0
 		pktCopy[11] = 0
-		ipChecksumVal := network.IPChecksum(pktCopy[:20])
+		ipChecksumVal := network.IPChecksum(pktCopy[:int(pktCopy[0]&15)*4])
 		pktCopy[10] = byte(ipChecksumVal >> 8)
 		pktCopy[11] = byte(ipChecksumVal & 0xFF)
 
@@ -292,30 +255,6 @@ func (e *RawSocketEndpoint) WritePackets(pkts stack.PacketBufferList) (int, tcpi
 		srcIPBytes := [4]byte{pktCopy[12], pktCopy[13], pktCopy[14], pktCopy[15]}
 		dstIPBytes := [4]byte{pktCopy[16], pktCopy[17], pktCopy[18], pktCopy[19]}
 		rewriteL4Checksum(l4, proto, srcIPBytes, dstIPBytes)
-
-		srcPort := uint16(l4[0])<<8 | uint16(l4[1])
-
-		switch proto {
-		case 6:
-			if l4[13]&0x02 != 0 {
-				seqNum := uint32(l4[4])<<24 | uint32(l4[5])<<16 | uint32(l4[6])<<8 | uint32(l4[7])
-				e.core.outgoingSYNs.Store(seqNum, time.Now())
-				e.core.activePorts.Store(srcPort, activePortBinding{owner: e, gen: e.core.portGen.Add(1)})
-			}
-			if l4[13]&0x01 != 0 || l4[13]&0x04 != 0 {
-				// Delayed, generation-checked: an immediate delete would drop a still-expected reply on a half-closed connection (FIN sent, still waiting on the peer). CompareAndDelete no-ops if this port got reused for a new connection before the grace period elapsed.
-				if v, ok := e.core.activePorts.Load(srcPort); ok {
-					binding := v.(activePortBinding)
-					core := e.core
-					time.AfterFunc(portCloseGrace, func() {
-						core.activePorts.CompareAndDelete(srcPort, binding)
-					})
-				}
-			}
-		case 17:
-			// UDP has no handshake or FIN/RST, so the port entry lives until the worker closes or the process exits; no reaper, since there's no way to know how long a quiet UDP flow stays interesting.
-			e.core.activePorts.Store(srcPort, activePortBinding{owner: e, gen: e.core.portGen.Add(1)})
-		}
 
 		var dst [4]byte
 		copy(dst[:], pktCopy[16:20])
@@ -372,14 +311,8 @@ func (e *RawSocketEndpoint) Wait()                                   {}
 func (e *RawSocketEndpoint) ARPHardwareType() header.ARPHardwareType { return header.ARPHardwareNone }
 func (e *RawSocketEndpoint) AddHeader(*stack.PacketBuffer)           {}
 
-// Close only sweeps this worker's own port registrations - the shared OS sockets outlive it - since a stale entry could otherwise point at a dead worker indefinitely (harmless for TCP, an unbounded leak for UDP).
 func (e *RawSocketEndpoint) Close() {
-	e.core.activePorts.Range(func(key, value any) bool {
-		if value.(activePortBinding).owner == e {
-			e.core.activePorts.Delete(key)
-		}
-		return true
-	})
+	e.core.flows.prune(e, time.Time{})
 }
 func (e *RawSocketEndpoint) SetMTU(uint32)                        {}
 func (e *RawSocketEndpoint) SetLinkAddress(tcpip.LinkAddress)     {}

@@ -193,6 +193,13 @@ var Transport = {
 //   session.cookies.get(url) -> {name: value, ...}
 //   session.cookies.set(url, {name: value, ...}, domain?)
 //
+// -- Carrier host registration --
+//
+// registerCarrierHost(host)
+//   Declares a hostname or URL host as an address of this script transport
+//   for carrier routing. Call it for every dynamically learned entry or
+//   WebSocket host before connecting; only known carriers accept it.
+//
 // -- WebSocket --
 //
 // ws.open(url, headers, opts?) -> Promise<Socket>
@@ -265,6 +272,7 @@ var Transport = {
 // -- Crypto --
 //
 // crypto.sha256(bytes) -> ArrayBuffer
+// crypto.randomBytes(n) -> ArrayBuffer (n cryptographically secure bytes)
 // crypto.solvePow(prefixHexOrRaw, complexity) -> {nonceHex, attempts}
 //   The one native-speed exception: a hash-based PoW brute force (e.g. a
 //   captcha's proof-of-work) needs millions of attempts, and a per-attempt

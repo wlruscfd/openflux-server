@@ -7,12 +7,14 @@ import (
 	"net/http/cookiejar"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/eventloop"
 
 	"github.com/p1neappleXpress/OpenFlux/transport"
+	"github.com/p1neappleXpress/OpenFlux/transport/ktalktls"
 	"github.com/p1neappleXpress/OpenFlux/utils"
 )
 
@@ -43,9 +45,10 @@ type ScriptTransport struct {
 	httpClientNoRedirect *http.Client // http.fetch({redirect: "manual"})
 	cookieJar            *cookiejar.Jar
 
-	loop        *eventloop.EventLoop
-	jsTransport *goja.Object
-	info        Info
+	loop         *eventloop.EventLoop
+	jsTransport  *goja.Object
+	info         Info
+	carrierHosts atomic.Bool
 
 	writeCh chan []byte
 
@@ -166,8 +169,18 @@ func (t *ScriptTransport) Package() *Package { return t.pkg }
 // session, since cookie names collide across sessions on one domain and a
 // single shared jar would let one session's cookies silently clobber
 // another's.
+func (t *ScriptTransport) usesKTalkTLS() bool {
+	if t.name == "ktalk" {
+		return true
+	}
+	return t.pkg != nil && t.pkg.Manifest.EffectiveID() == "ktalk"
+}
+
 func (t *ScriptTransport) buildHTTPClients(jar *cookiejar.Jar) (*http.Client, *http.Client) {
-	tr := &http.Transport{DialContext: t.dialer().DialContext}
+	tr := &http.Transport{DialContext: t.dialContext}
+	if t.usesKTalkTLS() {
+		tr.TLSClientConfig = ktalktls.Config()
+	}
 	if t.info.HTTPMaxConnsPerHost > 0 {
 		tr.MaxIdleConnsPerHost = t.info.HTTPMaxConnsPerHost
 		tr.MaxConnsPerHost = t.info.HTTPMaxConnsPerHost
