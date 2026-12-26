@@ -55,6 +55,7 @@ type Config struct {
 	DocURLs []string `json:"doc_urls,omitempty"`
 
 	KeyToken    string `json:"key_token,omitempty"`
+	DionGuests  int    `json:"dion_guests,omitempty"`
 	OKAuthToken string `json:"ok_auth_token,omitempty"`
 	OKCookies   string `json:"ok_cookies,omitempty"`
 
@@ -401,15 +402,22 @@ func buildTransport(cfg Config, transportConfig transport.TransportConfig) (tran
 			return cupsonline.NewCupsonlineTransport(cfg.DocURL, transportConfig, true)
 		}, func(inner transport.Transport) transport.Transport { return wrapBatched(inner, cfg) }), nil
 	case "script":
-		st, err := openPackage(cfg, cfg.ScriptID)
-		if err != nil {
-			return nil, err
-		}
 		if cfg.ScriptID == "dion" {
 			if cfg.E2EEncryption || strings.TrimSpace(cfg.DocURL) == "" {
 				return nil, fmt.Errorf("dion requires a room link and does not support e2e_encryption")
 			}
-			return transport.NewBatchedTransport(st), nil
+			ov, _, err := dionGuestOverlay(cfg)
+			if err != nil {
+				return nil, err
+			}
+			if ov == nil {
+				return nil, fmt.Errorf("the dion transport is not installed: refresh the transport catalog in the settings")
+			}
+			return transport.NewBatchedTransport(ov), nil
+		}
+		st, err := openPackage(cfg, cfg.ScriptID)
+		if err != nil {
+			return nil, err
 		}
 		return wrapGeneric(st, cfg), nil
 	case "avito":
@@ -427,7 +435,33 @@ func buildTransport(cfg Config, transportConfig transport.TransportConfig) (tran
 				return nil, fmt.Errorf("dion: doc_url is required")
 			}
 			cfg.DocURL = room
-			return withOverlay(cfg, t, func() transport.Transport { return dion.NewTransport(room, transportConfig, false) }, func(inner transport.Transport) transport.Transport { return transport.NewBatchedTransport(inner) }), nil
+			params := map[string]interface{}{"guests": cfg.DionGuests}
+			if _, err := dion.OptionsFromParams(params); err != nil {
+				return nil, err
+			}
+			ov, version, err := dionGuestOverlay(cfg)
+			if err != nil {
+				return nil, err
+			}
+			if ov == nil {
+				inner, err := dion.NewClientTransport(room, transportConfig, params, false)
+				if err != nil {
+					return nil, err
+				}
+				return transport.NewBatchedTransport(inner), nil
+			}
+			utils.Infof("[SCRIPTS] dion %s is used instead of the built-in transport", version)
+			return transport.NewFallbackTransport(transport.NewBatchedTransport(ov), func() transport.Transport {
+				inner, err := dion.NewClientTransport(room, transportConfig, params, false)
+				if err != nil {
+					return &dionStartErrorTransport{err: err}
+				}
+				return transport.NewBatchedTransport(inner)
+			}, overlayConnectIn, func(builtinConnected bool) {
+				if builtinConnected {
+					recordOverlayFailure(cfg.ScriptsDir, "dion", version)
+				}
+			}), nil
 		}
 		return registry.NewBatchedConference(t, cfg.DocURL, registry.Options{Base: transportConfig})
 	case "telemost":
@@ -538,6 +572,15 @@ func notify(cb Callback, status string) {
 		cb.OnStatus(status)
 	}
 }
+
+type dionStartErrorTransport struct{ err error }
+
+func (e *dionStartErrorTransport) Start() error                    { return e.err }
+func (e *dionStartErrorTransport) Stop() error                     { return nil }
+func (e *dionStartErrorTransport) Send([]byte) error               { return e.err }
+func (e *dionStartErrorTransport) Receive(func([]byte))            {}
+func (e *dionStartErrorTransport) IsConnected() bool               { return false }
+func (e *dionStartErrorTransport) Stats() transport.TransportStats { return transport.TransportStats{} }
 
 func fail(cb Callback, err error) error {
 	notify(cb, "error:"+err.Error())

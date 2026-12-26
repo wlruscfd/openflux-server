@@ -29,6 +29,7 @@ type dcSignal struct {
 	N             int     `json:"n,omitempty"`
 	R             int     `json:"r,omitempty"`
 	Q             string  `json:"q,omitempty"`
+	Lane          int     `json:"l,omitempty"`
 	SDP           string  `json:"d,omitempty"`
 	Candidate     string  `json:"c,omitempty"`
 	SDPMid        *string `json:"m,omitempty"`
@@ -82,6 +83,10 @@ type dcLink struct {
 	offerID      string
 	replyID      string
 	lastOfferAt  time.Time
+	lane         int
+	selMu        sync.Mutex
+	selLocal     string
+	selRemote    string
 
 	sendSignal func(string)
 	onPacket   func([]byte)
@@ -89,7 +94,16 @@ type dcLink struct {
 	onClose    func()
 }
 
+type dcLinkOptions struct {
+	ice  []webrtc.ICEServer
+	lane int
+}
+
 func newDCLink(ice []webrtc.ICEServer, myTag string, isOfferer bool, sendSignal func(string), onPacket func([]byte), onOpen, onClose func()) (*dcLink, error) {
+	return newDCLinkWithOptions(dcLinkOptions{ice: ice}, myTag, isOfferer, sendSignal, onPacket, onOpen, onClose)
+}
+
+func newDCLinkWithOptions(opts dcLinkOptions, myTag string, isOfferer bool, sendSignal func(string), onPacket func([]byte), onOpen, onClose func()) (*dcLink, error) {
 	network, err := rtcnet.New()
 	if err != nil {
 		return nil, err
@@ -97,7 +111,7 @@ func newDCLink(ice []webrtc.ICEServer, myTag string, isOfferer bool, sendSignal 
 	var settings webrtc.SettingEngine
 	settings.SetNet(network)
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
-	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: ice})
+	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: opts.ice})
 	if err != nil {
 		return nil, err
 	}
@@ -105,6 +119,7 @@ func newDCLink(ice []webrtc.ICEServer, myTag string, isOfferer bool, sendSignal 
 		pc:         pc,
 		myTag:      myTag,
 		isOfferer:  isOfferer,
+		lane:       opts.lane,
 		started:    time.Now(),
 		stop:       make(chan struct{}),
 		sendSignal: sendSignal,
@@ -151,17 +166,60 @@ func newDCLink(ice []webrtc.ICEServer, myTag string, isOfferer bool, sendSignal 
 		}
 	})
 	pc.SCTP().Transport().ICETransport().OnSelectedCandidatePairChange(func(pair *webrtc.ICECandidatePair) {
-		utils.Debugf("[DION] selected ICE pair: %s:%d/%v <-> %s:%d/%v",
-			pair.Local.Address, pair.Local.Port, pair.Local.Typ,
+		if pair == nil || pair.Local == nil || pair.Remote == nil {
+			return
+		}
+		l.setSelectedPair(pair.Local.Typ.String(), pair.Remote.Typ.String())
+		utils.Debugf("[DION] selected ICE pair lane=%d: %s:%d/%v <-> %s:%d/%v",
+			l.lane, pair.Local.Address, pair.Local.Port, pair.Local.Typ,
 			pair.Remote.Address, pair.Remote.Port, pair.Remote.Typ)
 	})
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
 		if c == nil {
 			return
 		}
-		utils.Debugf("[DION] local candidate: %v %s %s:%d rel=%s:%d", c.Typ, c.Protocol, c.Address, c.Port, c.RelatedAddress, c.RelatedPort)
+		utils.Debugf("[DION] local candidate lane=%d: %v %s %s:%d rel=%s:%d", l.lane, c.Typ, c.Protocol, c.Address, c.Port, c.RelatedAddress, c.RelatedPort)
 	})
 	return l, nil
+}
+
+func (l *dcLink) setSelectedPair(localType, remoteType string) {
+	l.selMu.Lock()
+	l.selLocal, l.selRemote = localType, remoteType
+	l.selMu.Unlock()
+}
+
+func (l *dcLink) selectedPair() (string, string) {
+	l.selMu.Lock()
+	local, remote := l.selLocal, l.selRemote
+	l.selMu.Unlock()
+	if local != "" && remote != "" {
+		return local, remote
+	}
+	if l.pc == nil {
+		return local, remote
+	}
+	pair, err := l.pc.SCTP().Transport().ICETransport().GetSelectedCandidatePair()
+	if err != nil || pair == nil || pair.Local == nil || pair.Remote == nil {
+		return local, remote
+	}
+	local, remote = pair.Local.Typ.String(), pair.Remote.Typ.String()
+	l.setSelectedPair(local, remote)
+	return local, remote
+}
+
+func (l *dcLink) laneNumber() int {
+	if l.lane <= 1 {
+		return 1
+	}
+	return l.lane
+}
+
+func signalLane(lane int) int {
+	if lane <= 1 {
+		return 1
+	}
+	return lane
 }
 
 // armIceRestart gives a disconnected connection one grace period before an
@@ -247,11 +305,14 @@ func (l *dcLink) attachDC(dc *webrtc.DataChannel) {
 }
 
 func (l *dcLink) emitSignal(sig dcSignal) {
+	if l.lane > 1 {
+		sig.Lane = l.lane
+	}
 	text := encodeDCSignal(sig)
 	if text == "" || l.sendSignal == nil {
 		return
 	}
-	utils.Debugf("[DION] emit %s gen=%d n=%d r=%d", sig.Kind, sig.Gen, sig.N, sig.R)
+	utils.Debugf("[DION] emit %s lane=%d gen=%d n=%d r=%d", sig.Kind, sig.Lane, sig.Gen, sig.N, sig.R)
 	l.sendSignal(text)
 }
 
@@ -508,6 +569,9 @@ func (link *dcLink) handleSignal(sig dcSignal) {
 	closed := link.closed
 	link.mu.Unlock()
 	if closed || sig.Tag == link.myTag {
+		return
+	}
+	if signalLane(sig.Lane) != link.laneNumber() {
 		return
 	}
 	if peerTag != "" && peerTag != sig.Tag && !(sig.Kind == "answer" && link.isOfferer) {

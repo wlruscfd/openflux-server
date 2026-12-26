@@ -51,11 +51,12 @@ type StripedTransport struct {
 	scale    bool
 	accepted atomic.Uint64
 
-	capMu   sync.Mutex
-	capBps  float64 // 0 = no cap
-	tokens  float64
-	tokenAt time.Time
-	dropped atomic.Uint64
+	capMu    sync.Mutex
+	capBps   float64 // 0 = no cap
+	tokens   float64
+	tokenAt  time.Time
+	dropped  atomic.Uint64
+	reliable atomic.Bool
 
 	cbMu sync.RWMutex
 	cb   func([]byte)
@@ -347,12 +348,39 @@ func (s *StripedTransport) Stop() error {
 
 // Send queues a frame for the lanes. It never blocks: a full queue drops, and
 // TCP above sees an ordinary loss.
+// SetReliableIngress makes Send wait for room in the bounded send queue instead
+// of dropping frames at ingress or at the CoDel head. The byte limit and
+// end-to-end backpressure stay in force; meant for reliable transports such as
+// DION, where a silent frame drop above the ordering layer would lose user data.
+func (s *StripedTransport) SetReliableIngress(on bool) {
+	s.reliable.Store(on)
+	s.snd.setReliable(on)
+}
+
+// ReliableIngress reports whether the stripe uses bounded backpressure instead
+// of ingress/CoDel drops.
+func (s *StripedTransport) ReliableIngress() bool { return s.reliable.Load() }
+
 func (s *StripedTransport) Send(data []byte) error {
 	if !s.IsConnected() {
 		return fmt.Errorf("striped: no connected lane")
 	}
 	if len(data) == 0 {
 		return nil
+	}
+	if s.reliable.Load() {
+		for {
+			if s.snd.enqueue(data) {
+				s.accepted.Add(uint64(len(data)))
+				s.wakePumps()
+				return nil
+			}
+			select {
+			case <-s.done:
+				return fmt.Errorf("striped: transport stopped")
+			case <-s.snd.spaceCh:
+			}
+		}
 	}
 	if !s.takeTokens(len(data)) {
 		s.dropped.Add(1)
@@ -831,6 +859,9 @@ func (s *StripedTransport) autoscaleLoop() {
 type sender struct {
 	mu sync.Mutex
 
+	reliable bool
+	spaceCh  chan struct{}
+
 	queue      []queuedFrame // new frames, oldest first
 	queueBytes int
 	cur        []byte // the rest of the frame being cut into pieces
@@ -884,7 +915,14 @@ type txEntry struct {
 // txRingSize bounds the pieces in flight (about 2 s at 11 full lanes).
 const txRingSize = 1 << 15
 
+func (q *sender) setReliable(on bool) {
+	q.mu.Lock()
+	q.reliable = on
+	q.mu.Unlock()
+}
+
 func (q *sender) init() {
+	q.spaceCh = make(chan struct{}, 1)
 	q.ring = make([]txEntry, txRingSize)
 	// A random first seq, so a restarted sender is far from the window the
 	// receiver still keeps for its previous run.
@@ -1074,6 +1112,13 @@ func (q *sender) dequeue(now time.Time) ([]byte, bool) {
 		q.queue[0] = queuedFrame{}
 		q.queue = q.queue[1:]
 		q.queueBytes -= len(f.b)
+		if q.reliable {
+			select {
+			case q.spaceCh <- struct{}{}:
+			default:
+			}
+			return f.b, true
+		}
 		if q.codelShouldDrop(now.Sub(f.at), now) {
 			q.codelDrops++
 			continue

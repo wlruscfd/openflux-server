@@ -67,13 +67,17 @@ func relayFromURL(raw string) string {
 }
 
 func NewBatchedConference(typ, room string, opts Options) (transport.Transport, error) {
+	return NewBatchedConferenceWithParams(typ, room, nil, opts)
+}
+
+func NewBatchedConferenceWithParams(typ, room string, params map[string]interface{}, opts Options) (transport.Transport, error) {
 	if typ != "ktalk" && typ != "dion" {
 		return nil, fmt.Errorf("unsupported conference %q", typ)
 	}
 	if strings.TrimSpace(room) == "" {
 		return nil, fmt.Errorf("%s: doc_url is required", typ)
 	}
-	inner, err := New(typ, strings.TrimSpace(room), nil, opts)
+	inner, err := New(typ, strings.TrimSpace(room), params, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -125,21 +129,47 @@ func New(typ, url string, params map[string]interface{}, o Options) (transport.T
 	case "ktalk":
 		return ktalk.NewTransport(url, params, base), nil
 	case "dion":
+		opts, err := dion.OptionsFromParams(params)
+		if err != nil {
+			return nil, err
+		}
 		if path := os.Getenv("OPENFLUX_DION_MODULE"); path != "" {
 			pub, err := script.DecodePublicKeyHex(strings.TrimSpace(os.Getenv("OPENFLUX_DION_PUBKEY")))
 			if err != nil {
 				return nil, fmt.Errorf("dion: invalid module public key: %w", err)
 			}
-			st, err := script.New("dion", path, pub, url, withRole(params, o.IsExit), base)
-			if err != nil {
-				return nil, err
+			build := func(p map[string]interface{}) (transport.Transport, error) {
+				st, err := script.New("dion", path, pub, url, withRole(p, o.IsExit), base)
+				if err != nil {
+					return nil, err
+				}
+				if st.Package() == nil || !script.IsDionModule(st.Package().Manifest) {
+					return nil, fmt.Errorf("dion: incompatible package")
+				}
+				return st, nil
 			}
-			if st.Package() == nil || !script.IsDionModule(st.Package().Manifest) {
-				return nil, fmt.Errorf("dion: incompatible package")
+			if opts.Guests == 1 && opts.Lane <= 1 {
+				return build(params)
 			}
-			return st, nil
+			lanes := make([]transport.Transport, opts.Guests)
+			for i := 1; i <= opts.Guests; i++ {
+				lp := make(map[string]interface{}, len(params)+2)
+				for k, v := range params {
+					lp[k] = v
+				}
+				lp["guests"] = opts.Guests
+				lp["lane"] = i
+				st, err := build(lp)
+				if err != nil {
+					return nil, err
+				}
+				lanes[i-1] = st
+			}
+			stripe := transport.NewStripedTransport(lanes)
+			stripe.SetReliableIngress(true)
+			return stripe, nil
 		}
-		return dion.NewTransport(url, base, o.IsExit), nil
+		return dion.NewClientTransport(url, base, params, o.IsExit)
 	case "ok":
 		secret := str("secret")
 		if secret == "" {

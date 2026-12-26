@@ -108,6 +108,7 @@ type Transport struct {
 	eventURL  string
 	guestName string
 	isExit    bool
+	opts      Options
 
 	done      chan struct{}
 	closeOnce sync.Once
@@ -119,20 +120,119 @@ type Transport struct {
 
 	onDataMu sync.RWMutex
 	onData   func([]byte)
+
+	frameMu  sync.Mutex
+	frameSrc func(max int) [][]byte
+	pullStop chan struct{}
+	started  bool
+}
+
+func (t *Transport) SetFrameSource(src func(max int) [][]byte) {
+	t.frameMu.Lock()
+	t.frameSrc = src
+	start := src != nil && t.started && t.pullStop == nil
+	var stop chan struct{}
+	if start {
+		t.pullStop = make(chan struct{})
+		stop = t.pullStop
+	}
+	t.frameMu.Unlock()
+	if start {
+		utils.SafeGo("dion.pull", func() { t.pullLoop(stop) })
+	}
+}
+
+func (t *Transport) startPull() {
+	t.frameMu.Lock()
+	if t.frameSrc == nil || t.pullStop != nil {
+		t.frameMu.Unlock()
+		return
+	}
+	t.pullStop = make(chan struct{})
+	stop := t.pullStop
+	t.frameMu.Unlock()
+	utils.SafeGo("dion.pull", func() { t.pullLoop(stop) })
+}
+
+func (t *Transport) pullLoop(stop chan struct{}) {
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+		}
+		if !t.IsConnected() {
+			continue
+		}
+		t.frameMu.Lock()
+		src := t.frameSrc
+		t.frameMu.Unlock()
+		if src == nil {
+			continue
+		}
+		frames := src(8)
+		for _, f := range frames {
+			if err := t.Send(f); err != nil {
+				utils.Debugf("[DION] pull send lane=%d: %v", t.opts.Lane, err)
+				break
+			}
+		}
+	}
 }
 
 func NewTransport(rawURL string, config transport.TransportConfig, isExit bool) *Transport {
+	t, _ := newTransportWithOptions(rawURL, config, isExit, Options{})
+	return t
+}
+
+func newTransportWithOptions(rawURL string, config transport.TransportConfig, isExit bool, opts Options) (*Transport, error) {
+	opts = opts.normalized()
+	if err := opts.validate(isExit); err != nil {
+		return nil, err
+	}
 	t := &Transport{
 		BaseTransport: transport.NewBaseTransport(config),
 		eventURL:      rawURL,
 		isExit:        isExit,
-		guestName:     "oflx_" + randHex(4),
+		opts:          opts,
+		guestName:     "Гость " + randHex(4),
 		done:          make(chan struct{}),
 	}
-	return t
+	return t, nil
+}
+
+func NewClientTransport(rawURL string, config transport.TransportConfig, params map[string]interface{}, isExit bool) (transport.Transport, error) {
+	opts, err := OptionsFromParams(params)
+	if err != nil {
+		return nil, err
+	}
+	if err := opts.validate(isExit); err != nil {
+		return nil, err
+	}
+	if opts.Guests == 1 && opts.Lane <= 1 {
+		return newTransportWithOptions(rawURL, config, isExit, opts)
+	}
+	lanes := make([]*Transport, 0, opts.Guests)
+	wireLanes := make([]transport.Transport, 0, opts.Guests)
+	for i := 1; i <= opts.Guests; i++ {
+		lo := opts
+		lo.Lane = i
+		tr, err := newTransportWithOptions(rawURL, config, isExit, lo)
+		if err != nil {
+			return nil, err
+		}
+		lanes = append(lanes, tr)
+		wireLanes = append(wireLanes, tr)
+	}
+	return newMultiTransport(lanes, wireLanes), nil
 }
 
 func (t *Transport) Start() error {
+	if err := t.opts.validate(t.isExit); err != nil {
+		return err
+	}
 	if extractSlug(t.eventURL) == "" {
 		return fmt.Errorf("dion: invalid event link")
 	}
@@ -142,12 +242,24 @@ func (t *Transport) Start() error {
 
 	t.closeOnce = sync.Once{}
 	t.done = make(chan struct{})
+	t.frameMu.Lock()
+	t.started = true
+	t.frameMu.Unlock()
+	t.startPull()
 	utils.SafeGo("dion.connect", t.connectLoop)
 	return nil
 }
 
 func (t *Transport) Stop() error {
 	t.closeOnce.Do(func() { close(t.done) })
+	t.frameMu.Lock()
+	t.started = false
+	stop := t.pullStop
+	t.pullStop = nil
+	t.frameMu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
 
 	if s := t.session.Load(); s != nil {
 		s.close()
@@ -332,10 +444,11 @@ func (t *Transport) connect() (*session, error) {
 		},
 	}
 
-	h := loadHosts(client)
+	h := loadHosts(client, t.opts.Hosts)
 	transport.RegisterCarrierHost("dion", "dion.vc")
 	transport.RegisterCarrierHost("dion", hostOf(h.gateway))
 	transport.RegisterCarrierHost("dion", hostOf(h.chats))
+	transport.RegisterCarrierHost("dion", hostOf(h.socket))
 
 	ev, err := resolveEvent(client, h.gateway, slug)
 	if err != nil {
@@ -374,9 +487,29 @@ func (t *Transport) connect() (*session, error) {
 	return s, nil
 }
 
-func loadHosts(client *http.Client) hosts {
+func loadHosts(client *http.Client, override *HostOverride) hosts {
 	h := hosts{gateway: defaultGateway, socket: defaultSocket, chats: defaultChats}
-	status, body, err := httpJSON(client, http.MethodGet, envsURL, nil, nil)
+	envURL := envsURL
+	if override != nil {
+		if override.Gateway != "" {
+			h.gateway = strings.TrimRight(override.Gateway, "/")
+		}
+		if override.Socket != "" {
+			h.socket = override.Socket
+		}
+		if override.Chats != "" {
+			h.chats = strings.TrimRight(override.Chats, "/")
+		}
+		if override.Envs != "" {
+			envURL = override.Envs
+		} else if override.Gateway != "" {
+			envURL = ""
+		}
+	}
+	if envURL == "" {
+		return h
+	}
+	status, body, err := httpJSON(client, http.MethodGet, envURL, nil, nil)
 	if err != nil || status != http.StatusOK {
 		return h
 	}
@@ -671,6 +804,7 @@ func openChats(client *http.Client, chatsHost, cryptoID string, aead cipher.AEAD
 	if cw.URL == "" {
 		return nil, fmt.Errorf("dion: chats socket url is empty")
 	}
+	transport.RegisterCarrierHost("dion", hostOf(cw.URL))
 	dialer := websocket.Dialer{HandshakeTimeout: dionDialTimeout, NetDialContext: transport.DialContext}
 	conn, _, err := dialer.Dial(cw.URL, http.Header{"User-Agent": []string{dionUA}, "Origin": []string{dionOrigin}, "Accept-Language": []string{"ru"}})
 	if err != nil {
@@ -745,7 +879,7 @@ func (t *Transport) openLink(s *session) (*dcLink, chan struct{}, error) {
 	s.linkSeq++
 	gen = s.linkSeq
 	s.linkMu.Unlock()
-	link, err := newDCLink(s.ice, tag, t.isExit, func(text string) {
+	link, err := newDCLinkWithOptions(dcLinkOptions{ice: s.ice, lane: t.opts.Lane}, tag, t.isExit, func(text string) {
 		if t.session.Load() != s {
 			return
 		}

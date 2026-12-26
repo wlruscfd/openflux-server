@@ -52,6 +52,10 @@ type ScriptTransport struct {
 
 	writeCh chan []byte
 
+	frameMu  sync.Mutex
+	frameSrc func(max int) [][]byte
+	pullStop chan struct{}
+
 	mu          sync.RWMutex
 	lastState   string
 	lastErr     string
@@ -417,10 +421,60 @@ func (t *ScriptTransport) Start() error {
 	}
 
 	utils.SafeGo("script."+t.name+".writer", t.writerPump)
+	t.frameMu.Lock()
+	if t.frameSrc != nil && t.pullStop == nil {
+		t.pullStop = make(chan struct{})
+		stop := t.pullStop
+		t.frameMu.Unlock()
+		utils.SafeGo("script."+t.name+".pull", func() { t.pullLoop(stop) })
+	} else {
+		t.frameMu.Unlock()
+	}
 	return nil
 }
 
+func (t *ScriptTransport) SetFrameSource(src func(max int) [][]byte) {
+	t.frameMu.Lock()
+	t.frameSrc = src
+	t.frameMu.Unlock()
+}
+
+func (t *ScriptTransport) pullLoop(stop chan struct{}) {
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.Done():
+			return
+		case <-ticker.C:
+		}
+		if !t.IsConnected() {
+			continue
+		}
+		t.frameMu.Lock()
+		src := t.frameSrc
+		t.frameMu.Unlock()
+		if src == nil {
+			continue
+		}
+		for _, f := range src(8) {
+			if err := t.Send(f); err != nil {
+				break
+			}
+		}
+	}
+}
+
 func (t *ScriptTransport) Stop() error {
+	t.frameMu.Lock()
+	stop := t.pullStop
+	t.pullStop = nil
+	t.frameMu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
 	if err := t.BaseTransport.Stop(); err != nil {
 		return err
 	}

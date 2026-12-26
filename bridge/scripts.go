@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/p1neappleXpress/OpenFlux/transport"
+	"github.com/p1neappleXpress/OpenFlux/transport/dion"
 	"github.com/p1neappleXpress/OpenFlux/transport/script"
 	"github.com/p1neappleXpress/OpenFlux/utils"
 )
@@ -544,6 +545,72 @@ func openPackage(cfg Config, id string) (*script.ScriptTransport, error) {
 		return nil, fmt.Errorf("dion requires a DataChannel package")
 	}
 	return st, err
+}
+
+// dionGuestOverlay builds the installed DION guest-mode package: one script for
+// guest/1 (the old single profile), or N independent script lanes behind a
+// reliable striped transport for guests 2..4. It returns nil when no usable
+// package is installed so the caller falls back to the native transport.
+func dionGuestOverlay(cfg Config) (transport.Transport, string, error) {
+	dir := cfg.ScriptsDir
+	if dir == "" || !validIDRe.MatchString("dion") {
+		return nil, "", nil
+	}
+	if _, off := os.Stat(disabledPath(dir, "dion")); off == nil {
+		return nil, "", nil
+	}
+	pub, err := script.DecodePublicKeyHex(packageKey(packagePath(dir, "dion"), keyFor(dir, "dion")))
+	if err != nil {
+		utils.Debugf("[SCRIPTS] dion: %v", err)
+		return nil, "", nil
+	}
+	opts, err := dion.OptionsFromParams(map[string]interface{}{"guests": cfg.DionGuests})
+	if err != nil {
+		return nil, "", err
+	}
+	buildLane := func(lane int) (transport.Transport, error) {
+		params := map[string]interface{}{
+			"exit":   false,
+			"guests": opts.Guests,
+			"lane":   lane,
+		}
+		if cfg.GuestTokens != "" {
+			params["tokens"] = cfg.GuestTokens
+		}
+		if cfg.SessionJar != "" {
+			params["session"] = cfg.SessionJar
+		}
+		st, err := script.New("dion", packagePath(dir, "dion"), pub, cfg.DocURL, params, transport.DefaultConfig())
+		if err != nil {
+			return nil, err
+		}
+		if st.Package() == nil || !script.IsDionModule(st.Package().Manifest) {
+			return nil, fmt.Errorf("dion requires a DataChannel package")
+		}
+		return st, nil
+	}
+	if opts.Guests == 1 {
+		st, err := buildLane(1)
+		if err != nil {
+			utils.Debugf("[SCRIPTS] dion: %v", err)
+			return nil, "", nil
+		}
+		version, _ := installedVersion(dir, "dion")
+		return st, version, nil
+	}
+	lanes := make([]transport.Transport, opts.Guests)
+	for lane := 1; lane <= opts.Guests; lane++ {
+		st, err := buildLane(lane)
+		if err != nil {
+			utils.Debugf("[SCRIPTS] dion lane %d: %v", lane, err)
+			return nil, "", nil
+		}
+		lanes[lane-1] = st
+	}
+	version, _ := installedVersion(dir, "dion")
+	stripe := transport.NewStripedTransport(lanes)
+	stripe.SetReliableIngress(true)
+	return stripe, version, nil
 }
 
 // overlayScript opens the installed package for id when it may be used: not switched off, verified, and loadable.
