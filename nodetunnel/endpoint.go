@@ -21,6 +21,8 @@ const defaultMTU = 1500
 type TunnelLinkEndpoint struct {
 	dispatcherMu     sync.RWMutex
 	dispatcher       stack.NetworkDispatcher
+	injectMu         sync.RWMutex
+	closed           atomic.Bool
 	onOutgoingPacket func([]byte)
 	packetIn         atomic.Uint64
 	packetOut        atomic.Uint64
@@ -41,7 +43,21 @@ func (e *TunnelLinkEndpoint) SetOutgoingPacketHandler(fn func([]byte)) {
 	e.onOutgoingPacket = fn
 }
 
+func (e *TunnelLinkEndpoint) CloseInbound() {
+	e.injectMu.Lock()
+	defer e.injectMu.Unlock()
+	e.closed.Store(true)
+	e.dispatcherMu.Lock()
+	e.dispatcher = nil
+	e.dispatcherMu.Unlock()
+}
+
 func (e *TunnelLinkEndpoint) InjectInbound(data []byte) {
+	e.injectMu.RLock()
+	defer e.injectMu.RUnlock()
+	if e.closed.Load() {
+		return
+	}
 	e.packetIn.Add(1)
 	if utils.IsVerbose() {
 		utils.Debugf("<- %d bytes - %s\n", len(data), network.ParsePacketInfo(data))

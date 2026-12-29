@@ -62,6 +62,7 @@ type TCPTunnel struct {
 	startTime   time.Time
 	packetCount atomic.Uint64
 	stopStats   chan struct{}
+	closeOnce   sync.Once
 
 	// Per-packet logging is far too noisy across the hundreds of workers one node runs, so it
 	// is opt-in per worker while a transport path is being diagnosed.
@@ -483,12 +484,16 @@ func (t *TCPTunnel) printStats() {
 }
 
 func (t *TCPTunnel) Close() {
-	close(t.stopStats)
-	t.gvisorStack.Destroy()
-	// rawEP.Close sweeps this worker's port registrations out of the shared activePorts map; skipping this used to leak entries permanently for UDP, which has no other cleanup path.
-	if t.rawEP != nil {
-		t.rawEP.Close()
-	}
+	t.closeOnce.Do(func() {
+		close(t.stopStats)
+		if t.tunnelEP != nil {
+			t.tunnelEP.CloseInbound()
+		}
+		t.gvisorStack.Destroy()
+		if t.rawEP != nil {
+			t.rawEP.Close()
+		}
+	})
 }
 
 // localIPOverride should point at a dedicated alias IP so the RST-drop iptables rule can be scoped to `-s <ip>` instead of dropping every outbound RST on the host, which would make every closed port look "filtered" to a scan.
