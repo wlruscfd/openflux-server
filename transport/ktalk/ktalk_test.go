@@ -3,10 +3,28 @@ package ktalk
 import (
 	"bytes"
 	"encoding/base64"
+	"strings"
 	"testing"
 
 	"github.com/p1neappleXpress/OpenFlux/transport"
 )
+
+func TestDefaultDisplayNameIsNeutral(t *testing.T) {
+	tr := NewTransport("https://example.ktalk.ru/room", nil, transport.DefaultConfig())
+	if strings.Contains(tr.displayName, "OpenFlux") {
+		t.Fatalf("default display name contains brand: %q", tr.displayName)
+	}
+	if !strings.HasPrefix(tr.displayName, "Гость ") || len(tr.displayName) != len("Гость ")+4 {
+		t.Fatalf("unexpected default display name: %q", tr.displayName)
+	}
+}
+
+func TestExplicitDisplayNameIsPreserved(t *testing.T) {
+	tr := NewTransport("https://example.ktalk.ru/room", map[string]interface{}{"name": "Мой гость"}, transport.DefaultConfig())
+	if tr.displayName != "Мой гость" {
+		t.Fatalf("explicit display name changed: %q", tr.displayName)
+	}
+}
 
 func TestRejectInvalidConferenceLinks(t *testing.T) {
 	for _, room := range []string{"http://example.ktalk.ru/test", "https://example.ktalk.ru.invalid/test", "https://example.ktalk.ru/", "https://user@example.ktalk.ru/test"} {

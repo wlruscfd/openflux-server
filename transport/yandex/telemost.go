@@ -636,7 +636,7 @@ func (t *telemostSession) sendHello() error {
 			// created a video slot - videoSlots stayed [].
 			SendSharing: true,
 			ParticipantAttributes: map[string]interface{}{
-				"name": "OpenFlux", "role": "SPEAKER", "description": "",
+				"name": "Гость", "role": "SPEAKER", "description": "",
 			},
 			ParticipantMeta: map[string]interface{}{
 				"name":        "Гость",
@@ -702,7 +702,7 @@ func (t *telemostSession) sendUpdateMe() error {
 		"uid": uuid.New().String(),
 		"updateMe": map[string]interface{}{
 			"participantMeta": map[string]interface{}{
-				"name":        "OpenFlux",
+				"name":        "Гость",
 				"role":        "SPEAKER",
 				"description": "",
 				"sendAudio":   t.shareCarrier == "audio",
@@ -710,7 +710,7 @@ func (t *telemostSession) sendUpdateMe() error {
 				"sendSharing": t.publishKind.sendsSharing(),
 			},
 			"participantAttributes": map[string]interface{}{
-				"name":        "OpenFlux",
+				"name":        "Гость",
 				"role":        "SPEAKER",
 				"description": "",
 			},

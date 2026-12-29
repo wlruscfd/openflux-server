@@ -99,7 +99,7 @@ func NewTransport(roomURL string, params map[string]interface{}, config transpor
 	}
 	t.applyParams(params)
 	if t.displayName == "" {
-		t.displayName = "OpenFlux " + randomID(4)
+		t.displayName = "Гость " + randomID(4)
 	}
 	return t
 }
