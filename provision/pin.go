@@ -6,8 +6,8 @@ package provision
 // changes, commit it, then point PinnedCommit at that commit.
 const (
 	PinnedRepo   = "p1neappleXpress/OpenFlux"
-	PinnedCommit = "3459bfdf73be83b1128865de8737deb009ce0e7e"
-	PinnedSHA256 = "8a75cfd72a642a464d8d2e871172bcf37b1241d0d37e9323568557d3033f250f"
+	PinnedCommit = "fc5647767c9daba6571ec3157f9be9b6ffe6e551"
+	PinnedSHA256 = "f9fcf36595858bdf135d3044a694092095fd38f24e2739f86d80eb31d32ad98c"
 )
 
 // Pinned returns the script location for this build.
