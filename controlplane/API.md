@@ -3,7 +3,7 @@
 [English](API.md) | [Русский](API.ru.md)
 
 This documents the full HTTP API exposed by `controlplane` (see
-[README.md](README.md) for what the service is and how to run it). The web
+[README.en.md](README.en.md) for what the service is and how to run it). The web
 admin panel at `/admin/` is a thin client over the exact same `/v1/admin/*`
 endpoints described here — anything it can do, you can do with `curl`.
 
@@ -64,8 +64,7 @@ No auth. Used by the systemd unit / a load balancer.
 
 An exit node is one running instance of the OpenFlux engine (typically the
 same VPS controlplane itself runs on, though nothing stops you from
-registering more and running them elsewhere — see README.md's "Scaling
-notes"). Each node has its own bearer token and a `max_keys` capacity;
+registering more and running them elsewhere — see `README.en.md`'s "Scaling notes"). Each node has its own bearer token and a `max_keys` capacity;
 new keys are auto-assigned to whichever active node has the most free
 capacity.
 
@@ -183,9 +182,9 @@ default `30`).
 
 ## Admin: keys
 
-A key is one end user's access token. It's bound to a `transport` (currently
-always `"yandex"`) and a `doc_url` (the Yandex Docs URL the client tunnels
-through), and can carry a traffic quota.
+A key is one end user's access token. It's bound to a `transport` (default
+`"dion"`, e.g. `dion`, `mailru`, `cupsonline`, `ktalk`, `telemost`) and a `doc_url`
+(room/document link the client tunnels through), and can carry a traffic quota.
 
 ### `POST /v1/admin/keys` — create a key
 
@@ -193,14 +192,14 @@ through), and can carry a traffic quota.
 // request
 {
   "label": "user-42",
-  "doc_url": "https://docs.yandex.ru/docs/edit?url=...",
-  "transport": "yandex",
+  "doc_url": "DION_EVENT_LINK",
+  "transport": "dion",
   "traffic_limit_bytes": 10737418240,
   "owner_ref": "customer-id",
   "expires_at": "2027-01-01T00:00:00Z"
 }
 ```
-Only `doc_url` is required; `transport` defaults to `"yandex"`;
+`doc_url` is required for link-based transports; `transport` defaults to `"dion"`;
 `traffic_limit_bytes`, `owner_ref` and `expires_at` are all optional
 (no limit / no owner / never expires).
 
@@ -223,8 +222,8 @@ Optional query param `?owner_ref=<value>` filters to one owner.
   {
     "ID": "9c2f...",
     "Label": "user-42",
-    "Transport": "yandex",
-    "DocURL": "https://docs.yandex.ru/docs/edit?url=...",
+    "Transport": "dion",
+    "DocURL": "DION_EVENT_LINK",
     "AssignedNodeID": "5b1e...",
     "Enabled": true,
     "TrafficLimitBytes": 10737418240,
@@ -288,7 +287,7 @@ to a single key. A deleted key yields an empty array (`[]`), not a `404`.
 ## Admin: ingest tokens
 
 An ingest token lets an external service (a bot, a storefront, whatever
-generates its own Yandex Docs and wants to hand out OpenFlux keys for them)
+creates its own transport links and wants to hand out OpenFlux keys for them)
 create keys via the API on its own, without your admin token.
 
 ### `POST /v1/admin/ingest-tokens` — create one
@@ -332,9 +331,9 @@ either a single object or a JSON array of up to 200, for bulk creation.
 
 ```json
 // request — single
-{"label": "user-42", "doc_url": "https://docs.yandex.ru/docs/edit?url=...", "traffic_limit_bytes": 10737418240}
+{"label": "user-42", "transport": "dion", "doc_url": "DION_EVENT_LINK", "traffic_limit_bytes": 10737418240}
 ```
-`doc_url` is required on every item; `transport` defaults to `"yandex"`;
+`doc_url` is required for link-based transports; `transport` defaults to `"dion"`;
 `owner_ref` is honored per item.
 
 ```json
@@ -360,8 +359,8 @@ match the node the token belongs to (`403` otherwise).
 [
   {
     "id": "9c2f...",
-    "doc_url": "https://docs.yandex.ru/docs/edit?url=...",
-    "transport": "yandex",
+    "doc_url": "DION_EVENT_LINK",
+    "transport": "dion",
     "traffic_limit_bytes": 10737418240,
     "bytes_used_total": 3145728
   }
@@ -423,8 +422,8 @@ keys a client hasn't resolved yet.
 // 200 response — active key
 {
   "status": "active",
-  "doc_url": "https://docs.yandex.ru/docs/edit?url=...",
-  "transport": "yandex",
+  "doc_url": "DION_EVENT_LINK",
+  "transport": "dion",
   "bytes_used_total": 3145728,
   "traffic_limit_bytes": 10737418240
 }
@@ -456,4 +455,4 @@ server load, QR deep links on key creation, node/key/ingest management,
 RU/EN, dark theme). Configure the recommended Nginx split
 `/admin/*` → Bun (panel), `/v1/*` → Go (controlplane); for http-mode
 without Nginx, `bun server.js` can proxy `/v1/*` to Go itself. See
-[controlplane/web/README.md](web/README.md).
+[controlplane/web/README.en.md](web/README.en.md).

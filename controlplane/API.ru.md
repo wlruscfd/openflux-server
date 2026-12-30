@@ -3,7 +3,7 @@
 [English](API.md) | [Русский](API.ru.md)
 
 Здесь описан весь HTTP API, который отдаёт `controlplane` (о том, что это за сервис и как его
-запустить — см. [README.ru.md](README.ru.md)). Веб-панель `/admin/` — это тонкий клиент поверх
+запустить — см. [README.md](README.md)). Веб-панель `/admin/` — это тонкий клиент поверх
 ровно тех же эндпоинтов `/v1/admin/*`, что описаны ниже: всё, что умеет панель, можно сделать и
 через `curl`.
 
@@ -60,7 +60,7 @@
 
 Exit-нода — это один работающий процесс движка OpenFlux (обычно тот же сервер, на котором стоит
 сам controlplane, хотя ничто не мешает зарегистрировать ещё и запустить их отдельно — см. раздел
-«Заметки о масштабировании» в README.ru.md). У каждой ноды свой bearer-токен и вместимость
+«Заметки о масштабировании» в `README.md`). У каждой ноды свой bearer-токен и вместимость
 `max_keys`; новые ключи автоматически назначаются активной ноде с наибольшим свободным резервом.
 
 ### `POST /v1/admin/nodes` — зарегистрировать ноду
@@ -174,9 +174,9 @@ Exit-нода — это один работающий процесс движк
 
 ## Admin: ключи
 
-Ключ — это токен доступа одного конечного пользователя. Привязан к `transport` (сейчас всегда
-`"yandex"`) и `doc_url` (ссылка на Yandex Docs, через которую туннелирует клиент), может иметь
-лимит трафика.
+Ключ — это токен доступа одного конечного пользователя. Привязан к `transport` (по умолчанию
+`"dion"`, например `dion`, `mailru`, `cupsonline`, `ktalk`, `telemost`) и `doc_url` (ссылка на
+комнату или документ, через которую туннелирует клиент), может иметь лимит трафика.
 
 ### `POST /v1/admin/keys` — создать ключ
 
@@ -184,14 +184,14 @@ Exit-нода — это один работающий процесс движк
 // запрос
 {
   "label": "user-42",
-  "doc_url": "https://docs.yandex.ru/docs/edit?url=...",
-  "transport": "yandex",
+  "doc_url": "DION_EVENT_LINK",
+  "transport": "dion",
   "traffic_limit_bytes": 10737418240,
   "owner_ref": "customer-id",
   "expires_at": "2027-01-01T00:00:00Z"
 }
 ```
-Обязателен только `doc_url`; `transport` по умолчанию `"yandex"`; `traffic_limit_bytes`,
+Для транспортов со ссылкой обязателен `doc_url`; `transport` по умолчанию `"dion"`; `traffic_limit_bytes`,
 `owner_ref` и `expires_at` необязательны (без лимита / без владельца / без срока действия).
 
 ```json
@@ -213,8 +213,8 @@ openflux-app), с уже встроенными `doc_url`/`transport` — при
   {
     "ID": "9c2f...",
     "Label": "user-42",
-    "Transport": "yandex",
-    "DocURL": "https://docs.yandex.ru/docs/edit?url=...",
+    "Transport": "dion",
+    "DocURL": "DION_EVENT_LINK",
     "AssignedNodeID": "5b1e...",
     "Enabled": true,
     "TrafficLimitBytes": 10737418240,
@@ -277,8 +277,8 @@ openflux-app), с уже встроенными `doc_url`/`transport` — при
 
 ## Admin: ingest-токены
 
-Ingest-токен позволяет внешнему сервису (боту, магазину — всему, что само генерирует ссылки на
-Yandex Docs и хочет выдавать под них ключи OpenFlux) создавать ключи через API самостоятельно, без
+Ingest-токен позволяет внешнему сервису (боту, магазину — всему, что само формирует ссылки для
+транспортов и хочет выдавать под них ключи OpenFlux) создавать ключи через API самостоятельно, без
 токена администратора.
 
 ### `POST /v1/admin/ingest-tokens` — создать токен
@@ -321,9 +321,9 @@ ingest-эндпоинт.
 
 ```json
 // запрос — один ключ
-{"label": "user-42", "doc_url": "https://docs.yandex.ru/docs/edit?url=...", "traffic_limit_bytes": 10737418240}
+{"label": "user-42", "transport": "dion", "doc_url": "DION_EVENT_LINK", "traffic_limit_bytes": 10737418240}
 ```
-`doc_url` обязателен для каждого элемента; `transport` по умолчанию `"yandex"`; `owner_ref`
+Для транспортов со ссылкой обязателен `doc_url`; `transport` по умолчанию `"dion"`; `owner_ref`
 учитывается для каждого элемента отдельно.
 
 ```json
@@ -348,8 +348,8 @@ ingest-эндпоинт.
 [
   {
     "id": "9c2f...",
-    "doc_url": "https://docs.yandex.ru/docs/edit?url=...",
-    "transport": "yandex",
+    "doc_url": "DION_EVENT_LINK",
+    "transport": "dion",
     "traffic_limit_bytes": 10737418240,
     "bytes_used_total": 3145728
   }
@@ -402,8 +402,8 @@ ingest-эндпоинт.
 // ответ 200 — активный ключ
 {
   "status": "active",
-  "doc_url": "https://docs.yandex.ru/docs/edit?url=...",
-  "transport": "yandex",
+  "doc_url": "DION_EVENT_LINK",
+  "transport": "dion",
   "bytes_used_total": 3145728,
   "traffic_limit_bytes": 10737418240
 }

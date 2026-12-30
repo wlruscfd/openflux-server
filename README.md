@@ -1,210 +1,95 @@
 # OpenFlux
 
-**English** | [Русский](README.ru.md)
+**Русский** | [English](README.en.md)
 
-> **This is a fork** ([wlruscfd/openflux-server](https://github.com/wlruscfd/openflux-server)) of
-> [p1neappleXpress/OpenFlux](https://github.com/p1neappleXpress/OpenFlux), kept in sync with it. What it adds:
->
-> - `controlplane/` - a multi-user control plane (keys, nodes, traffic, cookie hand-off) with its own Postgres-backed API and panel;
->   `nodeagent/` runs many keys on one exit node (`--managed`), `deployssh/` rolls the controlplane out over SSH.
-> - `bridge/` - the gomobile facade the [Android app](https://github.com/wlruscfd/openflux-app) binds (`package mobile`, built by
->   `build_android_aar.sh`); upstream's own bridge stays in `mobile/`.
-> - `gateway/` - a userland TUN-to-dialer gateway for the VPN mode.
-> - Transports and layers upstream does not have: `mts` (MTS Link Boards), token-keyed end-to-end encryption
->   (`transport/tokenkey.go`, a key's token is the secret), a raw-socket exit mode with a disjoint port range
->   per key (`--port-range-size`) and DION/Telemost/KTalk/Tolк support.
->
-> Sibling repos: [openflux-app](https://github.com/wlruscfd/openflux-app) (Android client),
-> [openflux-deploy](https://github.com/wlruscfd/openflux-deploy) (one-command installers for the controlplane and a node).
+Форк [p1neappleXpress/OpenFlux](https://github.com/p1neappleXpress/OpenFlux) ([wlruscfd/openflux-server](https://github.com/wlruscfd/openflux-server)): IPv4 TCP/UDP-туннель с подключаемыми транспортами (нативные на Go и подписанный JS-движок `goja`), батчированным `zstd`-кодеком (с fallback на `legacy`) и двумя серверными бэкендами выхода (`l3` raw SNAT/DNAT и `l4` gVisor proxy).
 
-Network stack research tool. IPv4 TCP/UDP tunnel with pluggable transports
-(including a signed JS scripting engine for writing new ones), a batched +
-zstd codec, and two exit-node backends (L3 raw forward / L4 gVisor proxy).
+В одном репозитории собраны **три программы** и мобильные фасады:
 
-# Disclaimer
+- **CLI-клиент и автономный exit (`openflux`, корень модуля `.`)** — локальный SOCKS5 / HTTP-прокси, системный `tun` (`utun` на macOS, Wintun на Windows), клиент PHP-режима `--mode=stream` и SSH-мастер `--node-wizard`.
+- **Управляемый выходной узел (`./cmd/openflux-node`, бинарник `openflux-node` / `universal-bypass-tool`)** — обслуживает множество ключей панели (`--managed`) с непересекающимися диапазонами портов (`--port-range-size`) и механизмом автообновления (`selfupdate/`).
+- **Панель управления (`./controlplane`, отдельный Go-модуль `./cmd/controlplane`)** — выдача и отзыв ключей, учёт трафика по нодам в PostgreSQL и веб-панель (`controlplane/web`).
+- **Мобильные мосты:** `bridge/` (Android `openflux.aar` через `./build_android_aar.sh`) и `mobile/ios/` (статическая C-библиотека `liboflux.a` через `./build_ios.sh`).
 
-The author of OpenFlux **does not encourage** the use of this project to bypass
-restrictions or violate the rules of any platform, and **is not responsible**
-for the final scenarios of how users apply this tool in real life or on the
-Internet. Any specific technical features of the application are nothing more
-than an **architectural coincidence**, created **without any intent**.
+> Примечание: проект некоммерческий, распространяется «как есть» под GPLv3. Форки и производные сборки используются на ответственность их владельцев; автор не поощряет нарушение правил сторонних сервисов.
 
-The project is **entirely non-commercial**, contains **no paid features, hidden
-subscriptions, or commercial benefit**.
+## Место в OpenFlux и клиенты
 
-The author **is not responsible** for forks, modifications, or derivative
-versions of OpenFlux created by third parties. Any changes added to a fork are
-the responsibility of its author.
+| Назначение | Репозиторий / путь | Примечание |
+| --- | --- | --- |
+| Android-клиент | [wlruscfd/openflux-app](https://github.com/wlruscfd/openflux-app) | Основной клиент (Kotlin/Compose, привязан к `bridge/`) |
+| ПК-выход Windows / Linux | [wlruscfd/openflux-relay](https://github.com/wlruscfd/openflux-relay) | Автономный exit и WPF-интерфейс (срез ядра без root) |
+| Установка панели и ноды на VPS | [wlruscfd/openflux-deploy](https://github.com/wlruscfd/openflux-deploy) | Скрипты `install.sh`, `easy-install.sh`, `uninstall.sh` |
+| Подписанные JS-транспорты | [wlruscfd/openflux-transports](https://github.com/wlruscfd/openflux-transports) | Каталог `catalog.json` и `.flux`-модули |
+| Модуль AntiNet | [wlruscfd/openflux-antinet-module](https://github.com/wlruscfd/openflux-antinet-module) | Helper-модуль OpenFlux для AntiNet |
+| iOS и альтернативные клиенты | [ios-app](ios-app/README.md) · [mobile/ios](mobile/) · [OpenFluxDesktop](https://github.com/p1neappleXpress/OpenFluxDesktop) · [OpenFluxAndroid](https://github.com/p1neappleXpress/OpenFluxAndroid) | C-библиотека ядра iOS, апстримные клиенты, идеи [OpenFlux-Android](https://github.com/damnurmum/OpenFlux-Android) |
 
-The author **is not responsible** for:
+## Быстрый старт (CLI)
 
-- Any use of OpenFlux by third parties
-- Consequences caused by the use of forks and modifications
-- Damage resulting from derivative versions
-- Violations committed using forks
-
-The original code is provided **as is**, **without any warranties**.
-
-## Clients
-
-| Platform | Download | Notes |
-|----------|----------|-------|
-| **macOS**   | build from source | CLI + utun L3 client (`--inbound=tun`, default on macOS) |
-| **Linux**   | build from source | CLI client (SOCKS5) / exit node (L3 or L4) |
-| **Windows** | build from source | CLI client (SOCKS5, or `--inbound=tun` via Wintun - needs administrator) / exit node (`l4`, or `l3` via QEMU - see docs) |
-| **Desktop** | [OpenFluxDesktop releases](https://github.com/p1neappleXpress/OpenFluxDesktop) | Windows/macOS/Linux: full tunnel or SOCKS5/HTTP proxy, multi-transport sessions, encryption, an in-app node-deployment wizard over SSH |
-| **Android** | [OpenFluxAndroid releases](https://github.com/p1neappleXpress/OpenFluxAndroid) | System-wide VPN or local SOCKS5, multi-transport sessions with failover, encryption, captcha handling in a built-in browser |
-| **Android** | [OpenFlux-Android releases](https://github.com/damnurmum/OpenFlux-Android/releases/latest) | Fork: system-wide VPN or SOCKS5 proxy, multi-transport sessions, captcha handling, phone as exit node |
-| **iOS**     | [TestFlight beta](https://testflight.apple.com/join/BwnAcdus) | System-wide VPN via Network Extension |
-
-> **iOS app** built by [@saharev1](https://github.com/saharev1) - full iOS client,
-> TestFlight pipeline, system VPN support, DNS-over-TLS, and many stability fixes.
-> HUGE thanks!
->
-> **OpenFlux-Android** built by [@damnurmum](https://github.com/damnurmum) - an
-> Android client with a system-wide VPN and a local SOCKS5 proxy mode, connection
-> profiles, multi-transport sessions with failover (including script transports), SmartCaptcha
-> and login handling in a WebView (the exit node's too, passed through the tunnel
-> from its address), the phone as an l4 exit node, Kill Switch and per-app and
-> per-domain routing. Also contributed end-to-end encryption (#38), the Mail.ru
-> transport (#60) and session resilience with exit captcha handling (#93) to this
-> repository. HUGE thanks!
->
-> **OpenFluxAndroid and OpenFluxDesktop** run a Compose Multiplatform app and a
-> shared module (multi-transport sessions, encryption, the built-in browser for
-> captcha, the SSH node-deployment wizard) originally written by
-> [@meepo161](https://github.com/meepo161) in
-> [OpenFluxClient](https://github.com/meepo161/OpenFluxClient) and moved into
-> these repositories with his agreement. HUGE thanks!
->
-> **Android app** - [p1neappleXpress/OpenFluxAndroid](https://github.com/p1neappleXpress/OpenFluxAndroid),
-> **desktop app** - [p1neappleXpress/OpenFluxDesktop](https://github.com/p1neappleXpress/OpenFluxDesktop),
-> the module they share - [p1neappleXpress/OpenFluxClientShared](https://github.com/p1neappleXpress/OpenFluxClientShared).
-
-## How it works
-
-```
-Client (any):  macOS (utun) / Linux / Windows / iOS (packet tunnel) / Android
-                    |
-                    v
-               Transport (DION / Telemost / KTalk / Mail.ru / Cups / Avito / MTS / Bitrix / Pruffme / script)
-                    |
-                    v
-               Exit node  -->  Internet
-                 --mode l3   (raw SNAT/DNAT, Linux + root)
-                 --mode l4   (gVisor proxy, any platform)
-```
-
-Any client works with either exit backend; `--mode` is chosen on the exit
-node, not the client. `l3` forwards raw TCP/UDP with SNAT/DNAT and stays
-end-to-end (Linux + root only); `l4` terminates TCP/UDP in a userspace
-gVisor stack and re-dials the real server (any OS, no root). A
-multi-transport session can run several transports at once and fail over
-between them. Full depth: [docs/architecture.md](docs/architecture.md).
-
-## Quickstart
+По умолчанию используется транспорт **`dion`** (актуальный список и правила — в [docs/transports.md](docs/transports.md); устаревшие `yandex`, `vyandex`/`volga`, `yandex_multistream`, `boards`, `oneme`/`max`, `direct` удалены):
 
 ```bash
 go mod tidy
 go build -o openflux .
 
-# Exit node, L4 backend (any OS, no root)
+# Автономная выходная нода (L4 gVisor, без root, любая ОС)
 ./openflux --role=exit --mode=l4 --transport=dion --url="DION_EVENT_LINK"
 
-# Client, SOCKS5 (point a browser at 127.0.0.1:1080)
+# Клиент с локальным SOCKS5 (127.0.0.1:1080)
 ./openflux --role=client --inbound=socks5 --transport=dion --url="DION_EVENT_LINK"
 ```
 
-See [docs/architecture.md](docs/architecture.md) for the `l3` (root,
-Linux-only, faster) backend and the macOS/Windows full-tunnel clients, and
-[docs/cli-reference.md](docs/cli-reference.md) for every flag.
+## Сборка и проверка
 
-## Highlights
+```bash
+# CLI (.), управляемый узел (./cmd/openflux-node) и панель (controlplane)
+go build -o openflux .
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags exitnode -ldflags="-s -w" -trimpath -o openflux-node ./cmd/openflux-node
+(cd controlplane && go build -o controlplane ./cmd/controlplane)
 
-- **Pluggable native transports** - DION, Telemost, Kontur.Talk, Mail.ru Docs,
-  Cups.online, Avito, MTS, plus signed scripted packages (Bitrix, Pruffme, script).
-- **Scripted transports** - a signed JS engine (`transport/script`, goja)
-  for writing new transports without touching Go or rebuilding the core.
-  See [docs/scripted-transports.md](docs/scripted-transports.md).
-- **Multi-transport sessions** with authenticated negotiation, encryption
-  and failover. See [docs/sessions.md](docs/sessions.md).
-- **Two exit backends** - `l3` (raw SNAT/DNAT) and `l4` (gVisor proxy).
-  See [docs/architecture.md](docs/architecture.md).
-- **Mode without a server** - the exit can be a small PHP program on any
-  web hosting instead of a VDS. See [docs/phpbox.md](docs/phpbox.md).
-- **Node provisioning wizard** - `--node-wizard` installs an exit on a VDS
-  over SSH, non-interactively, from a desktop app.
-  See [docs/node-provisioning.md](docs/node-provisioning.md).
-- **Shareable links and QR codes** - an `openflux://` link carries a full
-  client configuration. See [docs/links.md](docs/links.md).
-- **Captcha handling**, **batched + zstd codec** (with a legacy per-packet
-  fallback), **optional AES-256-GCM encryption**, and **benchmark modes**
-  for raw goodput. See [docs/transports.md](docs/transports.md) and
-  [docs/architecture.md](docs/architecture.md).
+# Полная сборка бинарников узла и панели в ./dist
+sh deploy/build-binaries.sh
 
-## Read next
+# Мобильные артефакты (Android AAR и iOS C-библиотека)
+./build_android_aar.sh ../app/app/libs
+./build_ios.sh
 
-1. **[docs/architecture.md](docs/architecture.md)** - the client/exit
-   diagram, the two exit backends, the repo layout, and current
-   limitations.
-2. **[docs/transports.md](docs/transports.md)** - the native transport
-   list, codec selection, captcha handling, and how to add a native one.
-3. **[docs/scripted-transports.md](docs/scripted-transports.md)** - the JS
-   transport engine: the host API, signing and trust, the dev tools.
-4. **[docs/sessions.md](docs/sessions.md)** - multi-transport sessions,
-   `.conf` files, authenticated negotiation and encryption.
-5. **[docs/links.md](docs/links.md)** - the `openflux://` link/QR format.
-6. **[docs/node-provisioning.md](docs/node-provisioning.md)** - the SSH
-   node wizard.
-7. **[docs/phpbox.md](docs/phpbox.md)** - the no-VPS PHP-hosting exit.
-8. **[docs/logging.md](docs/logging.md)** - `-d`/`-dd`/`-ddd` and
-   `--sensitive`.
-9. **[docs/cli-reference.md](docs/cli-reference.md)** - every flag, flat.
-10. **[docs/building-and-releases.md](docs/building-and-releases.md)** -
-    CI, tagged releases, exit-node releases, and the nightly channel.
+# Тесты ядра и controlplane (отдельные Go-модули проверяются внутри своих папок)
+go build ./... && go test ./transport/... ./tunnel/... ./nodeagent/...
+(cd controlplane && go build ./... && go test ./...)
+```
 
-Wire-level protocol framing lives at
-[PROTOCOL_NEGOTIATION.md](PROTOCOL_NEGOTIATION.md) (linked from the docs
-above where it's relevant, not duplicated here).
+## Карта папок
 
-## What's in this repo
+| Путь | Назначение |
+| --- | --- |
+| `main.go`, `conf.go`, `share_cli.go`, `node_wizard.go` | CLI, разбор `.conf`, `openflux://`, `--node-wizard` и `--inspect-script` |
+| `cmd/openflux-node/`, `nodeagent/`, `selfupdate/` | Управляемый выходной узел панели и автообновление |
+| `controlplane/`, `deployssh/`, `deploy/` | Control plane, веб-панель SvelteKit, SSH-раскатка и `node-install.sh` / `phpbox` |
+| `transport/`, `tunnel/`, `gateway/` | Транспорты (в т.ч. JS `goja`), клиент/exit стек (`l3`/`l4`) и шлюз `gateway` |
+| `bridge/`, `mobile/`, `ios-app/` | Фасад Android (`gomobile`), iOS C-мост (`mobile/ios`) и XcodeGen-прототип |
+| `provision/`, `share/`, `socks5/`, `streamproxy/`, `netbind/` | SSH/FTP развёртывание, коды ссылок `openflux://`, SOCKS5/HTTP и защита сокетов |
+| `docs/` | Техническая документация и спецификации |
 
-- `docs/` - the guides above.
-- `transport/` - every transport (native and scripted) and the session
-  manager.
-- `tunnel/` - the client-side virtual NIC and both exit backends.
-- `provision/` - the SSH node-provisioning backend and the no-VPS PHP
-  deployer.
-- `deploy/` - the VDS installer script and the PHP exit's own sources.
-- `share/` - the `openflux://` link format.
-- `socks5/`, `netbind/`, `utils/` - the SOCKS5 server, Windows interface
-  binding, and logging.
-- `mobile/`, `ios-app/` - the Android/iOS bridges and the SwiftUI iOS app.
-- `.github/workflows/` - CI and the three release channels (tagged,
-  exit-node, nightly).
+## Документация в `docs/`
 
-## Requirements
+- [docs/architecture.md](docs/architecture.md) — пути пакетов, `l3` vs `l4`, клиентские inbound'ы, ограничения UDP и TODO
+- [docs/transports.md](docs/transports.md) — единственный перечень активных/удалённых транспортов, кодеки и капча
+- [docs/scripted-transports.md](docs/scripted-transports.md) — движок `transport/script` (`goja`), подпись `.flux`, API 1/2
+- [docs/sessions.md](docs/sessions.md) — многотранспортные сессии, `.conf`, `--negotiate` и AES-256-GCM
+- [docs/links.md](docs/links.md) и [PROTOCOL_NEGOTIATION.md](PROTOCOL_NEGOTIATION.md) — ссылки `openflux://` и формат кадра
+- [docs/node-provisioning.md](docs/node-provisioning.md) и [docs/phpbox.md](docs/phpbox.md) — SSH-мастер `--node-wizard` и PHP-выход (`--mode=stream`)
+- [docs/cli-reference.md](docs/cli-reference.md), [docs/logging.md](docs/logging.md), [docs/building-and-releases.md](docs/building-and-releases.md), [docs/CONNECT.ru.md](docs/CONNECT.ru.md)
 
-1. **Go** - see `go.mod` for the exact version.
-2. **Android NDK r27+** / **Xcode 26.6+** - only for the mobile client binaries.
-3. **A Linux VPS / VDS** for a VPS-hosted exit node (not needed for the
-   no-VPS PHP exit - [docs/phpbox.md](docs/phpbox.md)). `l3` needs root;
-   `l4` doesn't.
+Отдельные подпроекты: [controlplane/README.md](controlplane/README.md) · [controlplane/web/README.md](controlplane/web/README.md) · [deploy/phpbox/README.md](deploy/phpbox/README.md) · [ios-app/README.md](ios-app/README.md).
 
-## Status
+## Известные ограничения
 
-The core tunnel path (native transports, the `l3`/`l4` exit backends,
-multi-transport sessions, encryption/negotiation) is CI-tested on every
-push and has shipped across several tagged releases - see
-`CHANGELOG.md`. The scripted-transport engine and the no-VPS PHP exit are
-newer and still gaining real-world coverage; a Windows/macOS native `l3`
-exit backend is not implemented yet (the working fallback is `l4` on both).
-The nightly prerelease channel (`.github/workflows/nightly.yml`) tracks
-the `nightly` branch for anyone who wants a current build ahead of the
-next tagged release.
+- **`l3` выход работает только на Linux (с `root`/`CAP_NET_RAW`)** и требует правила подавления исходящих RST ядра; на Windows и macOS используйте `--mode=l4` (`tunnel/windivert/` к L3 ещё не подключён).
+- **Управляемый режим (`--managed`):** принимается только бинарником из `./cmd/openflux-node`, а не корневым CLI `./openflux`.
+- **UDP и IPv6:** туннель и `gateway` работают только по IPv4; PMTU зависит от прохождения ICMP.
+- Подробности релизов и отличий форка — в [CHANGELOG.md](CHANGELOG.md).
 
-## License
+## Лицензия
 
-GNU General Public License v3.0 or later. See LICENSE for the full text.
-
-Third-party licenses are listed in [NOTICE](NOTICE).
+GNU General Public License v3.0 or later. Полный текст — в [LICENSE](LICENSE), авторы и сторонние лицензии — в [COPYRIGHT](COPYRIGHT) и [NOTICE](NOTICE).

@@ -13,7 +13,7 @@ general full-tunnel VPN exit.
 
 This page is the short version; the authoritative, deeply detailed one -
 frame format, flow control, chain-mode handover, free-host quirks measured
-on InfinityFree - is [`deploy/phpbox/README.md`](../deploy/phpbox/README.md).
+on InfinityFree - is [`deploy/phpbox/README.en.md`](../deploy/phpbox/README.en.md).
 
 ```bash
 # the client, as SOCKS5 and HTTP proxies, or as the system's full tunnel (utun/Wintun)
@@ -71,8 +71,8 @@ instead of starting a second one. With `&chain=1` (on by default) a node
 starts its successor before its own host-imposed time limit ends, so the
 tunnel survives indefinitely across hosts that only grant a node a few
 minutes per request. Full detail:
-[`deploy/phpbox/README.md`](../deploy/phpbox/README.md#the-page-v03) and
-[...#keeping-the-tunnel-up-chain-mode-v04](../deploy/phpbox/README.md#keeping-the-tunnel-up-chain-mode-v04).
+[`deploy/phpbox/README.en.md`](../deploy/phpbox/README.en.md#the-page-v03) and
+[...#keeping-the-tunnel-up-chain-mode-v04](../deploy/phpbox/README.en.md#keeping-the-tunnel-up-chain-mode-v04).
 
 ## v0 caveat
 

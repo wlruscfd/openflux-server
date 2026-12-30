@@ -21,7 +21,7 @@ build_ios_app.sh
 .env
 .env.local
 README.md
-README.ru.md
+README.en.md
 
 # Captures / artifacts
 *.pcap

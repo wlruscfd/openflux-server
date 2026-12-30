@@ -1,66 +1,43 @@
-# OpenFlux control-plane web panel
+# Веб-панель OpenFlux Control Plane
 
-SvelteKit 5 + Tailwind CSS dashboard for the OpenFlux control plane, served under the
-same `/admin/` URL as the old embedded page. Talks to the Go controlplane's `/v1/admin/*`
-API (see `../API.md`). RU/EN, dark/light theme.
+**Русский** | [English](README.en.md)
 
-## Requirements
+Административный интерфейс на SvelteKit 5 и Tailwind CSS для `controlplane`, отдаётся по префиксу `/admin/` и обращается к `/v1/admin/*` (см. [../API.ru.md](../API.ru.md)). Поддерживает RU/EN и светлую/тёмную темы.
 
-- Node 20+ or Bun (`bun` recommended — the dev server and the production entry both run on it)
-- A running Go controlplane (`http://127.0.0.1:8080`) for the `/v1/admin/*` calls
+## Требования и расположение в проекте
 
-## Layout
+- Node 20+ или Bun (`bun` рекомендуется для сборки и прод-запуска `bun server.js`).
+- Работающий Go-процесс [controlplane](../README.md) (по умолчанию `http://127.0.0.1:8080`).
 
-| Path | What it is |
-|---|---|
-| `/` | (prod) `308` → `/admin/` |
-| `/admin/` | dashboard: stat cards (lifetime/today traffic, keys, nodes), traffic chart per day (7/30/90/365), server load card, nodes table |
-| `/admin/keys` | create key (with QR deep link), list/filter/paginate, enable/disable, set/clear traffic limit, rotate, delete |
-| `/admin/nodes` | register node, rotate its token, one-time token display |
-| `/admin/ingest` | create ingest token, enable/disable |
-| `/admin/login` | paste `CONTROLPLANE_ADMIN_TOKEN` once; kept in `localStorage` = `openflux_admin_token` |
-| `/healthz`, `/v1/*` | (prod, no Nginx) proxied to the Go controlplane / health of the panel |
-
-## Develop
+## Быстрый старт и проверка
 
 ```bash
 bun install
-bun run dev        # vite dev on :5173, /v1/* proxied to CONTROLPLANE_UPSTREAM (default :8080)
-bun run check      # svelte-check
+bun run dev        # Vite dev-сервер на :5173 с проксированием /v1/* на CONTROLPLANE_UPSTREAM
+bun run check      # проверка типов svelte-check
 bun run build
 ```
 
-## Production
+Продуктовый запуск через Bun (`bun ./node_modules/.bin/svelte-kit sync && bun run build && bun server.js`): по умолчанию `CONTROLPLANE_UPSTREAM=http://127.0.0.1:8080`, `CONTROLPLANE_WEB_HOST=127.0.0.1`, `CONTROLPLANE_WEB_PORT=3000` (поддерживаются алиасы `HOST`/`PORT`).
 
-```bash
-bun ./node_modules/.bin/svelte-kit sync && bun run build
-bun server.js      # runs ./build output, proxies /v1/* and /healthz to CONTROLPLANE_UPSTREAM
-```
+## Развёртывание (Nginx vs http-mode)
 
-Env (defaults): `CONTROLPLANE_UPSTREAM=http://127.0.0.1:8080`, `CONTROLPLANE_WEB_HOST=127.0.0.1`,
-`CONTROLPLANE_WEB_PORT=3000` (`PORT`/`HOST` are honored as aliases).
+- **Рекомендуется за Nginx:** разделяйте `/admin/` → Bun (`127.0.0.1:3000`) и `/v1/`, `/healthz` → Go (`127.0.0.1:8080`). Готовые юнит, Nginx-location и env-шаблон — в `deploy/`.
+- **http-mode без Nginx:** `bun server.js` сам отдаёт `/admin/*` и проксирует `/healthz`, `/v1/*` в Go; не включайте этот прокси при активном разделении Nginx, чтобы не зациклить запросы.
 
-### Nginx (recommended)
+## Структура маршрутов
 
-Split `/admin/*` → Bun, `/v1/*` → Go; then Go is never reached through Bun:
+| Маршрут | Назначение |
+| --- | --- |
+| `/` | Редирект `308` → `/admin/` в production |
+| `/admin/` | Дашборд: карточки статистики, график трафика, нагрузка сервера, таблица нод |
+| `/admin/keys` | Создание/фильтрация/редактирование ключей, QR deep link, лимиты, ротация |
+| `/admin/nodes` | Регистрация нод, публичный адрес для каскада, ротация токена |
+| `/admin/ingest` | Создание и отзыв ingest-токенов |
+| `/admin/login` | Ввод `CONTROLPLANE_ADMIN_TOKEN` (хранится в `localStorage` под `openflux_admin_token`) |
+| `/healthz`, `/v1/*` | Встроенное HTTP-проксирование `server.js` на Go controlplane |
 
-```nginx
-location /admin/ { proxy_pass http://127.0.0.1:3000; proxy_set_header Host $host; }
-location /v1/    { proxy_pass http://127.0.0.1:8080; proxy_set_header Host $host; }
-```
+## Примечания
 
-Deploy fragments and a systemd unit live in `deploy/`.
-
-### http-mode (no Nginx)
-
-Point a public `:80`/`:443` port at `bun server.js`. It serves `/admin/*` from the SvelteKit build
-and proxies `/healthz` and `/v1/*` to Go, so the browser still talks to a single origin. Do NOT do
-this while an Nginx split is active — requests would loop.
-
-## Notes
-
-- The admin token is used as `Authorization: Bearer <token>` on every admin call; a `401` logs the
-  UI out.
-- Key list is paginated server-side (`limit=50`), label/status filtering and sorting happen client-side.
-- `paths.base = '/admin'`: SvelteKit answers everything outside `/base` with 404 before any hook,
-  which is exactly why the `/v1` proxy is implemented at the HTTP layer (`server.js`), not in hooks.
+- Все админ-запросы передают `Authorization: Bearer <token>`; ответ `401` сбрасывает сессию на форму входа.
+- Пагинация списка ключей выполняется на сервере (`limit=50`), фильтрация и сортировка — в браузере; `paths.base = '/admin'` вынуждает обрабатывать прокси `/v1` на уровне `server.js`.

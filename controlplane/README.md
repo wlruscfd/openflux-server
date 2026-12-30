@@ -1,164 +1,75 @@
 # OpenFlux Control Plane
 
-**English** | [Русский](README.ru.md)
+**Русский** | [English](README.en.md)
 
-Full HTTP API reference: [API.md](API.md) ([Русский](API.ru.md)).
+Сервис многопользовательского управления ключами/токенами, учёта трафика и координации управляемых выходных нод [OpenFlux](https://github.com/wlruscfd/openflux-server). Это отдельный Go-модуль (`openflux-control`) и отдельный процесс: туннелируемый трафик по-прежнему идёт напрямую между клиентом и выходной нодой через выбранный транспорт (`dion`, `mailru`, `cupsonline` и др.), минуя control plane.
 
-Multi-tenant key/token management, traffic accounting, and node coordination for OpenFlux exit
-nodes. This is a separate Go module and a separately deployed service — it does not carry or
-relay any tunneled traffic itself; that still flows directly between client and exit node over
-the transport (Yandex Docs, etc.), exactly as before. The control plane only handles control
-traffic: issuing/validating keys, batched traffic-usage reports, and node coordination.
+Полный справочник HTTP API — [API.ru.md](API.ru.md) ([English](API.md)).
 
-## Configuration (environment variables)
+## Конфигурация (переменные окружения)
 
-| Variable                          | Required | Description                                                        |
-|------------------------------------|----------|----------------------------------------------------------------------|
-| `CONTROLPLANE_DATABASE_URL`        | yes      | Postgres connection string (`postgres://user:pass@host:5432/db`)   |
-| `CONTROLPLANE_TOKEN_PEPPER`        | yes      | Secret appended before hashing every token; rotating it invalidates all existing tokens |
-| `CONTROLPLANE_ADMIN_TOKEN`         | yes      | Bootstrap bearer token for the `/v1/admin/*` endpoints              |
-| `CONTROLPLANE_LISTEN_ADDR`         | no       | Default `:8080`                                                     |
-| `CONTROLPLANE_RATE_LIMIT_RPS`      | no       | Per-IP requests/sec allowed on `/v1/resolve`, default `1`           |
-| `CONTROLPLANE_PUBLIC_URL`          | no       | How clients reach this server (e.g. `https://your-domain-or-ip`, no path/trailing slash) — set by `deploy/install.sh` automatically. Without it, key-creation responses omit `deep_link` (see API.md) since a link with no working `control_url` isn't useful |
+| Переменная | Обязательна | Описание |
+| --- | --- | --- |
+| `CONTROLPLANE_DATABASE_URL` | да | Строка подключения PostgreSQL (`postgres://user:pass@host:5432/db`) |
+| `CONTROLPLANE_TOKEN_PEPPER` | да | Секрет хеширования токенов (смена делает выданные токены недействительными) |
+| `CONTROLPLANE_ADMIN_TOKEN` | да | Админский bearer-токен для `/v1/admin/*` |
+| `CONTROLPLANE_LISTEN_ADDR` | нет | По умолчанию `:8080` |
+| `CONTROLPLANE_RATE_LIMIT_RPS` | нет | Лимит запросов/сек на IP для `/v1/resolve` (по умолчанию `1`) |
+| `CONTROLPLANE_PUBLIC_URL` | нет | Публичный URL сервера (`https://domain-or-ip`, без слэша; без него в ответах отсутствует `deep_link`) |
 
-Migrations in `internal/db/migrations` run automatically on startup (tracked in a
-`schema_migrations` table, safe to run repeatedly).
+Миграции из `internal/db/migrations/` применяются автоматически при старте (таблица `schema_migrations`).
 
-## Build & run
+## Сборка, проверка и запуск
 
 ```bash
 go build -o controlplane ./cmd/controlplane
+go test ./...
+
 CONTROLPLANE_DATABASE_URL="postgres://openflux:secret@localhost:5432/openflux?sslmode=disable" \
 CONTROLPLANE_TOKEN_PEPPER="$(openssl rand -hex 32)" \
 CONTROLPLANE_ADMIN_TOKEN="$(openssl rand -hex 32)" \
 ./controlplane
 ```
 
-## Admin panel
+## Панель управления
 
-Two interchangeable frontends are served — pick one, or both:
+Доступны два взаимозаменяемых интерфейса на `/admin/`:
 
-- **Embedded fallback (Go, always works):** a self-contained HTML page
-  (`internal/api/web/admin.html`, no build step, no external assets) is embedded into the
-  binary and served at `/admin/`, in Russian. Paste `CONTROLPLANE_ADMIN_TOKEN` once (kept in the
-  browser's `localStorage`), then a "Keys" tab covers create/list/filter/enable/disable/delete,
-  and a "Settings" tab covers the registered exit node (status, heartbeat, rotate its token) plus
-  ingest-token management.
-- **Full dashboard (SvelteKit + Bun, recommended):** `controlplane/web` — SvelteKit 5, Tailwind,
-  SSR + client hydration, RU/EN, dark/light theme, QR deep links on key creation, a dashboard with
-  stat cards and a traffic chart, server load card, node/key/ingest management. Ships with a
-  production entry (`bun server.js`, `controlplane/web/README.md`) that also proxies `/v1/*` to
-  this Go process for http-mode deployments without Nginx; in the normal Nginx setup use the split
-  described below so Go never goes through Bun.
+- **Встроенный фолбэк (Go):** HTML-страница в `internal/api/web/admin.html`, вшита в бинарник, работает без Node/Bun.
+- **Веб-панель (SvelteKit + Bun, рекомендуется):** исходники и инструкции — в [controlplane/web/README.md](web/README.md). Рекомендуемое разделение Nginx: `/admin/*` → Bun (`:3000`), `/v1/*` → Go (`:8080`); фрагменты конфигов лежат в `web/deploy/`.
 
-Nginx (recommended): `/v1/*` → this Go service on `:8080`, `/admin/*` → Bun on `:3000`. Deploy
-fragments: `controlplane/web/deploy/` (systemd unit, Nginx location, env template).
+## Основные сущности и каскад
 
-## Concepts
+- **Node (нода):** экземпляр `./cmd/openflux-node` со своим bearer-токеном; опрашивает назначенные ключи и пакетами отправляет учёт трафика. Новые ключи автоматически распределяются по активным нодам с наибольшим свободным резервом `max_keys`.
+- **Key (ключ):** клиентский токен доступа (`transport` по умолчанию `dion`, `doc_url`, опционально `traffic_limit_bytes`, `e2e_encryption`). Устаревшие транспорты (`yandex`, `vyandex`/`volga`, `yandex_multistream`, `boards`, `oneme`/`max`, `direct`) отклоняются при создании и отключены миграцией.
+- **Ingest token:** ограниченный токен для сторонних ботов/скриптов регистрации ключей через `/v1/ingest/keys`.
+- **Каскад (два хопа):** входная нода принимает маскированный транспорт от клиента и пересылает поток по шифрованному UDP (выделенный диапазон портов `41000-41999`) на вторую финальную ноду с заполненным **публичным адресом** на странице **Ноды**. Сочетание каскада с `e2e_encryption` на одном ключе пока не поддерживается.
 
-- **Node** — one exit-node process/machine. Has its own bearer token, polls for the keys assigned
-  to it, and reports usage.
-- **Key** — one end-user's access token. Bound to a `transport` + `doc_url` (e.g. a specific
-  Yandex Docs link), has an optional `traffic_limit_bytes`, and can be enabled/disabled. Created
-  either directly by an admin or in bulk via an ingest token.
-- **Ingest token** — a scoped credential handed to a third-party app/script that generates keys
-  (and their backing Yandex Docs) and registers them here.
-
-New keys are best-effort auto-assigned to whichever active node currently has spare capacity
-(`max_keys`), so you scale by registering more nodes, not by growing one process.
-
-## Cascades (two-hop exit)
-
-A key normally exits straight from its assigned node. It can instead exit through a *second*
-node instead: client → Yandex Docs (disguised) → entry node → fast encrypted UDP link → final-exit
-node → real internet. Only the client-facing hop needs to look like something else - the two nodes
-are both yours, so the link between them is plain (if still encrypted) UDP instead of paying Yandex's
-disguise overhead a second time. Typical use: an entry node inside a heavily-filtered network,
-final-exiting through a node elsewhere.
-
-To set one up:
-1. Register both nodes normally (same flow either way - nothing marks a node as "entry" or
-   "final-exit" ahead of time, that's decided per key below).
-2. On the **Nodes** page, set the final-exit node's **public address** (its own IP or hostname, no
-   port) - a node only ever calls out to this controlplane, so there's no other way to learn it.
-3. On the **Keys** page, open a key's cascade control and pick that node as its final exit. This
-   allocates a dedicated UDP port for the link (a small 41000-41999 range, separate from raw mode's
-   own per-key port allocation) and both nodes pick it up on their next poll.
-
-### Cascade through Cloudflare WARP
-
-On the same cascade control, pick **Cloudflare WARP**. The key's exit node then reaches the internet
-through a WireGuard link to Cloudflare WARP, so the sites it visits see a WARP address instead of the
-node's own. Nothing needs preparing: the first time you enable it the panel registers an anonymous
-WARP account with Cloudflare (this server must reach `api.cloudflareclient.com`), keeps the private key
-sealed like a key token and hands the config to the node on its next poll. Every key shares that one
-account unless you register more (`POST /v1/admin/warp`, `PATCH /v1/admin/keys/{id}/warp` with
-`{"enabled": true, "profile_id": "..."}`).
-
-A key uses either a final-exit node or WARP, not both. If the WARP link cannot come up the key stays
-down rather than leaking out of the node's own address. TCP only, like every other exit.
-
-Not supported yet: combining a cascade with `e2e_encryption` on the same key (the final-exit node
-would need to own the E2E unwrap instead of the entry node, and that boundary isn't wired up) - the
-entry node refuses to start that key rather than getting it wrong. Usage accounting is unaffected
-either way: it's still measured on the entry node's client-facing side, so nothing double-counts.
-
-## API walkthrough
+## Быстрый обход API
 
 ```bash
 BASE=http://localhost:8080
 ADMIN=$CONTROLPLANE_ADMIN_TOKEN
 
-# 1. Register an exit node, get its token
-NODE=$(curl -s -X POST $BASE/v1/admin/nodes \
-  -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
-  -d '{"name":"node-eu-1","max_keys":300}')
-echo "$NODE"
+# 1. Регистрация ноды
+NODE=$(curl -s -X POST $BASE/v1/admin/nodes -H "Authorization: Bearer $ADMIN" \
+  -H 'Content-Type: application/json' -d '{"name":"node-eu-1","max_keys":300}')
 NODE_TOKEN=$(echo "$NODE" | jq -r .token)
 NODE_ID=$(echo "$NODE" | jq -r .id)
 
-# 2. Create an ingest token for a third-party key-generation script
-INGEST=$(curl -s -X POST $BASE/v1/admin/ingest-tokens \
-  -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
-  -d '{"label":"key-gen-bot"}')
-INGEST_TOKEN=$(echo "$INGEST" | jq -r .token)
+# 2. Выдача ingest-токена и создание ключа (DION по умолчанию)
+INGEST_TOKEN=$(curl -s -X POST $BASE/v1/admin/ingest-tokens -H "Authorization: Bearer $ADMIN" \
+  -H 'Content-Type: application/json' -d '{"label":"key-gen-bot"}' | jq -r .token)
+curl -s -X POST $BASE/v1/ingest/keys -H "Authorization: Bearer $INGEST_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"label":"user-42","transport":"dion","doc_url":"DION_EVENT_LINK","traffic_limit_bytes":10737418240}'
 
-# 3. That third-party app registers a new key (its own Yandex Docs link)
-curl -s -X POST $BASE/v1/ingest/keys \
-  -H "Authorization: Bearer $INGEST_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"label":"user-42","doc_url":"https://docs.yandex.ru/docs/edit?url=...","traffic_limit_bytes":10737418240}'
-
-# 3b. List or revoke ingest tokens later (e.g. one leaked)
-curl -s $BASE/v1/admin/ingest-tokens -H "Authorization: Bearer $ADMIN"
-curl -s -X POST $BASE/v1/admin/ingest-tokens/<id>/disable -H "Authorization: Bearer $ADMIN"
-
-# 4. The exit node polls for its assigned keys
+# 3. Опрос ноды и разрешение ключа клиентом
 curl -s $BASE/v1/nodes/keys -H "Authorization: Bearer $NODE_TOKEN"
-
-# 5. The exit node reports batched usage
-curl -s -X POST $BASE/v1/nodes/$NODE_ID/usage \
-  -H "Authorization: Bearer $NODE_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"deltas":[{"key_id":"<key-id>","bytes_sent_delta":1048576,"bytes_received_delta":2097152}]}'
-
-# 6. A client resolves its own key to connection details
 curl -s -X POST $BASE/v1/resolve -H "Authorization: Bearer <client key token>"
 ```
 
-## Scaling notes
+## Заметки о масштабировании и ограничения
 
-- The service is stateless besides Postgres, so run multiple replicas behind a load balancer.
-- `/v1/resolve` is the only endpoint an untrusted client token hits directly; it's rate-limited
-  per IP (in-memory token bucket — resets per replica, so treat it as a brake on casual abuse, not
-  a hard guarantee).
-- Usage is reported in batches by each node on an interval, not per packet, so write volume scales
-  with node count, not user count. A single batch is capped at 1000 deltas server-side
-  (`handleNodeUsage`) — the node itself chunks into multiple requests above that, so this only
-  matters if you're changing the cap on both ends together.
-- How many keys one exit node can serve depends on its `--mode` (see the main README): `proxy` has
-  no per-node cap beyond what the box's own resources allow; `raw` reserves a disjoint port range
-  per key to avoid cross-talk on the one shared raw socket/IP, which caps a single raw-mode node at
-  roughly 252 concurrent keys (`portRangeSize`/`portRangeMax` in `nodeagent/orchestrator.go`) —
-  assign more nodes rather than expecting one raw-mode node to grow past that.
-- A raw-mode node's raw sockets are opened once per process and shared by every worker on it, not
-  one pair per key - see `tunnel/rawsocket_linux.go`'s `rawSocketCore` - so CPU spent on the return
-  path scales with real traffic, not with how many keys happen to be assigned to that node.
+- Кроме PostgreSQL, Go-процесс состояния не хранит; за балансировщиком можно запускать несколько реплик (`CONTROLPLANE_RATE_LIMIT_RPS` работает per-IP в памяти каждой реплики).
+- Отчёты об использовании трафика агрегируются на ноде и отправляются интервалами, а не на каждый пакет.
