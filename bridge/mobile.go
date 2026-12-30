@@ -235,6 +235,20 @@ func ProvideCaptchaCookies(cookieStr string) error {
 	return fmt.Errorf("no tunnel or proxy is running")
 }
 
+const transportStopBudget = 5 * time.Second
+
+func stopTransportBounded(trans transport.Transport, timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		_ = trans.Stop()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
+}
+
 func StopTunnel() error {
 	mu.Lock()
 	s := current
@@ -253,7 +267,7 @@ func StopTunnel() error {
 	close(s.stopStats)
 	s.gw.Close()      // marks it closed and destroys its gvisor stack
 	s.tunFile.Close() // unblocks the gateway's tun read loop
-	s.trans.Stop()
+	stopTransportBounded(s.trans, transportStopBudget)
 	s.tun.Close()
 	return nil
 }
@@ -338,7 +352,7 @@ func StopSocks5Proxy() error {
 	}
 
 	s.server.Stop()
-	s.trans.Stop()
+	stopTransportBounded(s.trans, transportStopBudget)
 	s.tun.Close()
 	return nil
 }

@@ -102,6 +102,26 @@ var Transport = {
 	}
 }
 
+func TestStopDoesNotHangOnABlockedCloser(t *testing.T) {
+	tr := startScript(t, `
+var Transport = {
+  info: function () { return { name: "blocker", version: "1.0.0" }; },
+  open: function () { setState("connected"); },
+  write: function () {},
+  close: function () {},
+};`)
+	release := make(chan struct{})
+	defer close(release)
+	tr.addCloser(func() { <-release })
+	done := make(chan struct{})
+	go func() { _ = tr.Stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(stopBudget + 5*time.Second):
+		t.Fatal("Stop is stuck behind a closer that never returns")
+	}
+}
+
 // Stop must not wait for ever on JS that does not return.
 func TestStopDoesNotHangOnABusyScript(t *testing.T) {
 	tr := startScript(t, `

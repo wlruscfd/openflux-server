@@ -54,13 +54,22 @@ var (
 // handles real network jitter, so this doesn't trade correctness for throughput.
 func rawReaderGoroutines() int {
 	n := runtime.NumCPU()
-	if n < 2 {
-		return 2
+	if n < 4 {
+		return 4
 	}
 	if n > 8 {
 		return 8
 	}
 	return n
+}
+
+func tuneRawSocketBuffers(fd int, opt int, size int) {
+	for size >= 256<<10 {
+		if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, opt, size); err == nil {
+			return
+		}
+		size /= 2
+	}
 }
 
 func getSharedRawCore() (*rawSocketCore, error) {
@@ -90,6 +99,7 @@ func newRawSocketCore() (*rawSocketCore, error) {
 		syscall.Close(sendFd)
 		return nil, fmt.Errorf("IP_HDRINCL: %v", err)
 	}
+	tuneRawSocketBuffers(sendFd, syscall.SO_SNDBUF, 8<<20)
 	// fwMark lets the deploy's iptables RST-drop rule (aimed at the kernel's own auto-RST for a raw socket it doesn't own a real connection for) exempt packets we send ourselves - without this, gvisor's own legitimate RSTs get silently EPERM'd too, leaving the real peer thinking the connection is still open.
 	if err := syscall.SetsockoptInt(sendFd, syscall.SOL_SOCKET, syscall.SO_MARK, rawSocketFwMark); err != nil {
 		syscall.Close(sendFd)
@@ -101,6 +111,7 @@ func newRawSocketCore() (*rawSocketCore, error) {
 		syscall.Close(sendFd)
 		return nil, fmt.Errorf("recv socket failed: %v (need root)", err)
 	}
+	tuneRawSocketBuffers(recvFd, syscall.SO_RCVBUF, 8<<20)
 
 	addr := &syscall.SockaddrInet4{
 		Addr: [4]byte{0, 0, 0, 0},
@@ -119,6 +130,7 @@ func newRawSocketCore() (*rawSocketCore, error) {
 		syscall.Close(recvFd)
 		return nil, fmt.Errorf("udp recv socket failed: %v (need root)", err)
 	}
+	tuneRawSocketBuffers(recvUDPFd, syscall.SO_RCVBUF, 8<<20)
 	if err := syscall.Bind(recvUDPFd, addr); err != nil {
 		syscall.Close(sendFd)
 		syscall.Close(recvFd)

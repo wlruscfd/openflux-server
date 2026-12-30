@@ -513,11 +513,25 @@ func (t *ScriptTransport) shutdown() {
 		}
 	}
 	t.closeHTTPServers()
-	t.closeAll()
+	closed := make(chan struct{})
+	go func() {
+		t.closeAll()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(stopBudget):
+	}
 	if t.loop != nil {
-		// Terminate (not Stop): also clears the script's keepalive/reconnect
-		// timers, so nothing fires after this call returns.
-		t.loop.Terminate()
+		done := make(chan struct{})
+		go func() {
+			t.loop.Terminate()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(stopBudget):
+		}
 	}
 }
 
