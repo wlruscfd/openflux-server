@@ -78,7 +78,6 @@ jobs:
             -e OPENFLUX_TEST_USER=deploy:deploypass \
             -e OPENFLUX_TEST_CORE_SHA="$CORE_SHA" \
             -e OPENFLUX_TEST_CORE_FILE=/src/core.bin \
-            -e OPENFLUX_TEST_DOC=https://docs.yandex.ru/edit/d/AbCdEfGhIjKlMnOpQrSt \
             "golang:$go_version" go test ./provision -run TestInstallOnVDS -count=1 -v -timeout 20m
 
       - name: VDS logs

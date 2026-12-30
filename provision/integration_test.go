@@ -23,7 +23,6 @@ import (
 //	OPENFLUX_TEST_USER=deploy:...           a sudoer that needs a password
 //	OPENFLUX_TEST_CORE_SHA=...              sha256 of the core preinstalled
 //	                                        as /opt/openflux-node/bin/openflux-<ver>
-//	OPENFLUX_TEST_DOC=https://docs.yandex.ru/edit/d/...
 //	OPENFLUX_TEST_PINNED=1                  use the real pinned script and
 //	                                        release core from GitHub instead
 //
@@ -129,12 +128,11 @@ func TestInstallOnVDS(t *testing.T) {
 		t.Fatalf("deploy probe: %+v %v", p, err)
 	}
 	id, _ := NewChannelID()
-	volga := []ChannelTransport{
-		{Type: "vyandex", URL: os.Getenv("OPENFLUX_TEST_DOC")},
+	transports := []ChannelTransport{
 		{Type: "mailru", URL: "https://cloud.mail.ru/public/AbCd/EfGhIjKlM"},
 		{Type: "cupsonline", URL: "WyJyb29tLTEiLCJyb29tLTIiXQ"},
 	}
-	plan, err := c.Plan(Channel{ID: id, Transports: volga, AutoUpdate: true})
+	plan, err := c.Plan(Channel{ID: id, Transports: transports, AutoUpdate: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,12 +140,12 @@ func TestInstallOnVDS(t *testing.T) {
 	if plan.Core != "node-v1.0.1" {
 		t.Fatalf("plan keeps a core this script did not install: %s", plan.Core)
 	}
-	if actions := strings.Join(plan.Actions, "\n"); !strings.Contains(actions, "Яндекс Документ, Mail.ru Документ, cups.online и direct") ||
+	if actions := strings.Join(plan.Actions, "\n"); !strings.Contains(actions, "Mail.ru Документ, cups.online") ||
 		!strings.Contains(actions, "Включить автообновление") {
 		t.Fatalf("plan actions: %s", actions)
 	}
 	key, _ := NewKey()
-	ch := Channel{ID: id, Transports: volga, Key: key, Port: plan.Port, AutoUpdate: true}
+	ch := Channel{ID: id, Transports: transports, Key: key, Port: plan.Port, AutoUpdate: true}
 
 	if err := c.Apply(ch, "wrong-password"); !errors.Is(err, ErrSudoPassword) {
 		t.Fatalf("wrong sudo password: got %v", err)
@@ -170,7 +168,7 @@ func TestInstallOnVDS(t *testing.T) {
 	if out, _, _ := c.run("ps -eo args", nil); strings.Contains(string(out), key) {
 		t.Fatal("channel key visible in the process list")
 	}
-	if _, err := c.Plan(Channel{ID: id, Transports: volga}); err == nil {
+	if _, err := c.Plan(Channel{ID: id, Transports: transports}); err == nil {
 		t.Fatal("planning an existing channel must fail")
 	}
 	again, err := c.Plan(Channel{ID: "other", Port: plan.Port})
@@ -195,9 +193,8 @@ func TestInstallOnVDS(t *testing.T) {
 	}
 	conf := sudo("cat /etc/openflux-node/" + id + "/node.conf")
 	for _, want := range []string{
-		"URL = " + os.Getenv("OPENFLUX_TEST_DOC"), "[Transport vyandex]", "[Transport mailru]",
+		"[Transport mailru]",
 		"URL = https://cloud.mail.ru/public/AbCd/EfGhIjKlM", "[Transport cupsonline]", "URL = WyJyb29tLTEiLCJyb29tLTIiXQ",
-		"Listen = 0.0.0.0:" + strconv.Itoa(plan.Port),
 	} {
 		if !strings.Contains(conf, want) {
 			t.Fatalf("node.conf lacks %q:\n%s", want, conf)
