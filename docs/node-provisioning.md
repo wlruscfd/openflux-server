@@ -52,13 +52,8 @@ release's own `node-install.sh` and `SHA256SUMS`, restarts the channels,
 and rolls back (and skips that release) if a channel does not stay up. An
 app with an older pinned script no longer downgrades a server the updater
 has moved on. `repo=owner/name` in `/etc/openflux-node/update.conf` points
-it at another repository's releases.
-
-The `node-v*` releases this points at are built by
-[building-and-releases.md](building-and-releases.md) (`node-release.yml`),
-and `deploy/node-install.sh` itself is exercised across ten Linux
-distributions by `.github/workflows/node-install.yml` on every change
-under `deploy/` or `provision/`.
+it at another repository's releases. For managed control-plane nodes (`node-stable`),
+see [building-and-releases.md](building-and-releases.md).
 
 ## Other entry points
 

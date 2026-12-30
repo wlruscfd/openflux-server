@@ -167,8 +167,7 @@ OpenFlux/
   ICMP port-unreachable without firewall changes. There are at most 256 mappings;
   idle expiry is 2 minutes (15 seconds for DNS). Source-port preservation and
   endpoint-independent NAT/hole-punching are not provided.
-- The isolated Linux raw-socket/ICMP test passes in GitHub Actions (`ci.yml`).
-  It covers loopback inside a disposable network namespace, including
+- The isolated Linux raw-socket/ICMP tests in `tunnel/l3` run on Linux inside a disposable network namespace (`unshare --net`), covering
   host-port conflicts and false ICMP port-unreachable responses; it is not an
   Internet/PMTU canary. TCP's existing raw-port ownership and
   RST-suppression requirements are unchanged.
