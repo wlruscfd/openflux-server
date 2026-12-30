@@ -2,19 +2,19 @@
 
 ## Multi-transport sessions
 
-Run several transports in one negotiated session, for example a direct TCP
-connection to the exit plus a Yandex document as the fallback:
+Run several transports in one negotiated session, for example DION as the
+primary carrier and Mail.ru Docs as the fallback:
 
 ```bash
-# Exit: direct listener on :8445 plus the document
+# Exit
 ./openflux --role=exit --mode=l3 --negotiate \
-    --transports=direct:100,yandex:50 --direct-listen=0.0.0.0:8445 \
-    --encryption-key-file=secret.txt --url="YOUR_YANDEX_DOC_URL"
+    --transports=dion:100,mailru:50 \
+    --encryption-key-file=secret.txt --url="DION_EVENT_LINK"
 
 # Client
 ./openflux --role=client --inbound=socks5 --negotiate \
-    --transports=direct:100,yandex:50 --direct-dial=EXIT_IP:8445 \
-    --encryption-key-file=secret.txt --url="YOUR_YANDEX_DOC_URL"
+    --transports=dion:100,mailru:50 \
+    --encryption-key-file=secret.txt --url="DION_EVENT_LINK"
 ```
 
 - Every transport starts at once. One that fails to start (for example on a
@@ -24,15 +24,16 @@ connection to the exit plus a Yandex document as the fallback:
 - A transport counts as working only while the peer is heard on it (quiet ones
   are pinged), not merely while it is attached to its document. Peers that
   predate this keep the old behavior.
-- Transports are named after their type. Per-type document URLs:
-  `--yandex-url`, `--vyandex-url`, `--boards-url`, `--mailru-url`,
-  `--cupsonline-url`; MAX takes `--oneme-token` / `--oneme-uid`. A script
+- The default transport type is `dion`. Supported native types are `dion`,
+  `telemost`, `ktalk`, `mailru`, `cupsonline`, `avito`, `mts` and `script`
+  (plus managed script packages `bitrix`, `bitrix-call`, `pruffme`).
+  Per-type document URLs: `--mailru-url`, `--cupsonline-url`; a script
   transport takes `--script-path` / `--script-pubkey` / `--script-name` -
-  see [scripted-transports.md](scripted-transports.md). `--url` is used for
-  `yandex` when `--yandex-url` is empty.
+  see [scripted-transports.md](scripted-transports.md). `--url` carries the
+  room/document URL for the selected transport.
+- Empty, unknown or removed transport names (`yandex`, `vyandex`,
+  `yandex_multistream`, `boards`, `oneme`, `direct`) are rejected explicitly.
 - `--url` is also the encryption context: give both peers the same `--url`.
-- `direct` needs the exit's port reachable from the client (open it in the
-  firewall); it is only available in a session.
 
 ### As a `.conf` file
 
@@ -41,23 +42,24 @@ connection to the exit plus a Yandex document as the fallback:
 Role = client
 Inbound = socks5
 EncryptionKeyFile = secret.txt
-URL = YOUR_YANDEX_DOC_URL
+URL = DION_EVENT_LINK
 
-[Transport "direct"]
+[Transport "dion"]
 Priority = 100
-Dial = EXIT_IP:8445
+URL = DION_EVENT_LINK
 
-[Transport "yandex"]
+[Transport "mailru"]
 Priority = 50
-URL = YOUR_YANDEX_DOC_URL
+URL = YOUR_MAILRU_PUBLIC_LINK
 ```
 
 `./openflux --config=client.conf`; flags on the command line override the
 file. `[Interface]` keys: `Role`, `Inbound`, `Transport`, `Mode`, `Codec`,
 `Socks5`, `EncryptionKeyFile`, `CookieStore`, `IPCSocket`, `URL`, `Debug`.
 Transport sections take `Type` (defaults to the section name), `Priority`
-(default 50), `URL`, `Dial` / `Listen` (direct) and `Token` / `UID` (MAX). A
-`.conf` with transport sections always runs as a negotiated session.
+(default 50), `URL`; script sections also take `Path`, `Pubkey`, `Name` and
+encoded `Params`. A `.conf` with transport sections always runs as a
+negotiated session.
 
 ## Authenticated capability negotiation (opt-in)
 

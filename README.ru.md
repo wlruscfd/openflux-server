@@ -9,8 +9,8 @@
 >   (`package mobile`, сборка `build_android_aar.sh`); собственный мост апстрима остаётся в `mobile/`.
 > - `gateway/` - пользовательский шлюз TUN → dialer для VPN-режима.
 > - Транспорты и слои, которых нет в апстриме: `mts` (MTS Link Boards), сквозное шифрование ключом-токеном
->   (`transport/tokenkey.go`) и самосжатие Yandex, raw-режим выхода с отдельным диапазоном портов на ключ
->   (`--port-range-size`), нативная обработка капчи Яндекса с передачей куки из приложения.
+>   (`transport/tokenkey.go`), raw-режим выхода с отдельным диапазоном портов на ключ
+>   (`--port-range-size`) и поддержка DION/Telemost/KTalk/Толка.
 >
 > Соседние репозитории: [openflux-app](https://github.com/wlruscfd/openflux-app) (Android-клиент),
 > [openflux-deploy](https://github.com/wlruscfd/openflux-deploy) (установщики controlplane и ноды одной командой).
@@ -66,7 +66,7 @@
 > **OpenFlux-Android** сделан [@damnurmum](https://github.com/damnurmum) -
 > Android-клиент с системным VPN и режимом локального SOCKS5-прокси, профилями
 > подключений, сессиями с несколькими транспортами и переключением между ними
-> (включая direct), обработкой SmartCaptcha и входа во встроенном браузере (в том
+> (включая script-транспорты), обработкой SmartCaptcha и входа во встроенном браузере (в том
 > числе капчи выходной ноды, которая проходится через туннель с её адреса),
 > режимом выходной ноды l4 на телефоне, Kill Switch и маршрутизацией по
 > приложениям и доменам. Также внёс в этот репозиторий сквозное шифрование (#38),
@@ -93,7 +93,7 @@
 Клиент (любой): macOS (utun) / Linux / Windows / iOS (packet tunnel) / Android
                     |
                     v
-               Транспорт (Yandex.Docs / Volga / Board / MAX / Cups / Mail.ru / Direct)
+               Транспорт (DION / Telemost / KTalk / Mail.ru / Cups / Avito / MTS / Bitrix / Pruffme / script)
                     |
                     v
                Выходная нода  -->  Интернет
@@ -158,10 +158,9 @@ RST, которые локально генерирует ядро выходн�
 
 ## Ключевые особенности
 
-- **Подключаемые транспорты** - Yandex.Docs (WS), Yandex Volga (HTTP relay + WS),
-  Yandex Board (WS), MAX/OneMe (WebRTC DataChannel), Cups.online
-  (Centrifugo-комнаты), Mail.ru Docs (WS), Direct (прямое TCP до выходной
-  ноды, только в сессии).
+- **Подключаемые транспорты** - DION (WebRTC DataChannel), Yandex Telemost
+  (SFU), Контур.Толк, Mail.ru Docs (WS), Cups.online (Centrifugo-комнаты),
+  Avito, MTS Link Boards и подписанные script-пакеты (Bitrix, Pruffme, script).
 - **Батчинг + zstd** - склеивает множество туннельных пакетов в одно
   транспортное сообщение. Меньше сообщений в канале, выше скорость. См.
   `transport/batched.go` и `transport/framing.go`.
@@ -172,7 +171,7 @@ RST, которые локально генерирует ядро выходн�
   Перезапущенный клиент или выходная нода принимаются снова после
   подтверждения свежего challenge, вторую сторону перезапускать не нужно.
   Запуск старого неаутентифицированного wire-v3 теперь запрещён.
-- **Сессии с несколькими транспортами** - `--transports=direct:100,yandex:50`
+- **Сессии с несколькими транспортами** - `--transports=dion:100,mailru:50`
   (или секции `[Transport]` в `.conf`) запускает все транспорты сразу. Трафик
   идёт по самому приоритетному из тех, что реально доходят до другой стороны,
   и переключается при его отказе. См.
@@ -201,7 +200,7 @@ RST, которые локально генерирует ядро выходн�
   установочный скрипт с закреплённым хешем, и вернуть готовую ссылку
   `openflux://` для новой ноды. Канал может идти через любое сочетание
   документа Яндекса, публичного документа Mail.ru и комнат cups.online
-  (мастер создаёт их сам), direct всегда остаётся резервом. По желанию
+  (мастер создаёт их сам). По желанию
   `openflux-node-update.timer` держит ядро сервера на последнем релизе
   `node-v*`: раз в 6 часов проверяет GitHub, сверяет ядро с `node-install.sh`
   и `SHA256SUMS` самого релиза, перезапускает каналы и откатывается (и
@@ -251,15 +250,16 @@ OpenFlux/
     encrypted.go                   # Опциональная AES-256-GCM обёртка
     session.go                     # Согласованная сессия с несколькими транспортами
     session_add_after_start.go     # Добавление транспорта в работающую сессию
-    direct.go                      # Прямой TCP-транспорт
     portdemux.go                   # Разделение ответов между двумя стеками клиента
     cookies.go, cookiestore.go     # Обмен cookies и их хранение
     error_notifier.go              # Внешние ошибки (капча, вход)
     control/                       # Конверт и управляющие сообщения
     manager/                       # Транспорты, cookies и проверки в сессии
     ipc/                           # IPC приложение <-> ядро через Unix-сокет
-    yandex/                        # Yandex.Docs, Volga, Board, решатель капчи
-    oneme/                         # Бэкенд MAX Messenger
+    yandex/                        # Telemost (telemost*.go, общие WebRTC-хелперы)
+    ktalk/                         # Контур.Толк
+    mts/                           # MTS Link Boards
+    avito/                         # Avito-комнаты
     cupsonline/                    # Бэкенд Cups.online
     mailru/                        # Бэкенд Mail.ru Docs
   tunnel/
@@ -315,8 +315,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 
 ```
 sudo ./openflux --role=exit --mode=l3 \
-    --transport=yandex \
-    --url="YOUR_YANDEX_DOC_URL"
+    --transport=dion \
+    --url="DION_EVENT_LINK"
 ```
 
 Требует root / CAP_NET_RAW. Поставьте правило iptables (см.
@@ -326,8 +326,8 @@ sudo ./openflux --role=exit --mode=l3 \
 
 ```
 ./openflux --role=exit --mode=l4 \
-    --transport=yandex \
-    --url="YOUR_YANDEX_DOC_URL"
+    --transport=dion \
+    --url="DION_EVENT_LINK"
 ```
 
 Fallback для платформ, где `l3` недоступен (Windows без WinDivert, macOS,
@@ -337,8 +337,8 @@ Linux без root). Медленнее `l3` (двойная терминация
 
 ```
 sudo ./openflux --role=client --inbound=tun \
-    --transport=yandex \
-    --url="YOUR_YANDEX_DOC_URL"
+    --transport=dion \
+    --url="DION_EVENT_LINK"
 ```
 
 Создаёт utun-интерфейс, ставит bypass-маршруты для транспорта, ждёт
@@ -349,8 +349,8 @@ sudo ./openflux --role=client --inbound=tun \
 
 ```
 ./openflux --role=client --inbound=tun \
-    --transport=yandex \
-    --url="YOUR_YANDEX_DOC_URL"
+    --transport=dion \
+    --url="DION_EVENT_LINK"
 ```
 
 Нужен `wintun.dll` рядом с бинарником (или в `PATH`) и запуск от имени
@@ -361,8 +361,8 @@ SOCKS5, весь трафик кроме транспорта идёт чере�
 
 ```
 ./openflux --role=client --inbound=socks5 \
-    --transport=yandex \
-    --url="YOUR_YANDEX_DOC_URL" \
+    --transport=dion \
+    --url="DION_EVENT_LINK" \
     --socks5=:1080
 ```
 
@@ -442,15 +442,15 @@ challenge вернули в ответ. Поэтому старый трафик
 TCP-подключение к выходной ноде и документ Яндекса как запасной канал:
 
 ```
-# Выходная нода: direct на :8445 плюс документ
+# Выходная нода: DION плюс Mail.ru как запасной канал
 ./openflux --role=exit --mode=l3 --negotiate \
-    --transports=direct:100,yandex:50 --direct-listen=0.0.0.0:8445 \
-    --encryption-key-file=secret.txt --url="YOUR_YANDEX_DOC_URL"
+    --transports=dion:100,mailru:50 \
+    --encryption-key-file=secret.txt --url="DION_EVENT_LINK"
 
 # Клиент
 ./openflux --role=client --inbound=socks5 --negotiate \
-    --transports=direct:100,yandex:50 --direct-dial=EXIT_IP:8445 \
-    --encryption-key-file=secret.txt --url="YOUR_YANDEX_DOC_URL"
+    --transports=dion:100,mailru:50 \
+    --encryption-key-file=secret.txt --url="DION_EVENT_LINK"
 ```
 
 - Все транспорты стартуют сразу. Тот, что не смог запуститься (например,
@@ -462,12 +462,10 @@ TCP-подключение к выходной ноде и документ Ян
   приходит (молчащие пингуются), а не просто пока он подключён к своему
   документу. Со старыми версиями всё работает как раньше.
 - Транспорты называются по своему типу. Ссылки на документы по типам:
-  `--yandex-url`, `--vyandex-url`, `--boards-url`, `--mailru-url`,
-  `--cupsonline-url`; для MAX - `--oneme-token` / `--oneme-uid`. Если
-  `--yandex-url` не задан, для `yandex` используется `--url`.
+  `--mailru-url`, `--cupsonline-url`; script-транспорт использует
+  `--script-path` / `--script-pubkey` / `--script-name`. `--url` задаёт
+  ссылку/комнату выбранного транспорта.
 - `--url` - это ещё и контекст шифрования: у обеих сторон он должен совпадать.
-- Для `direct` порт выходной ноды должен быть доступен клиенту (откройте его в
-  firewall); `direct` работает только в сессии.
 
 То же самое файлом `.conf` (`./openflux --config=client.conf`; флаги из
 командной строки важнее файла):
@@ -477,21 +475,21 @@ TCP-подключение к выходной ноде и документ Ян
 Role = client
 Inbound = socks5
 EncryptionKeyFile = secret.txt
-URL = YOUR_YANDEX_DOC_URL
+URL = DION_EVENT_LINK
 
-[Transport "direct"]
+[Transport "dion"]
 Priority = 100
-Dial = EXIT_IP:8445
+URL = DION_EVENT_LINK
 
-[Transport "yandex"]
+[Transport "mailru"]
 Priority = 50
-URL = YOUR_YANDEX_DOC_URL
+URL = YOUR_MAILRU_PUBLIC_LINK
 ```
 
 Ключи `[Interface]`: `Role`, `Inbound`, `Transport`, `Mode`, `Codec`,
 `Socks5`, `EncryptionKeyFile`, `CookieStore`, `IPCSocket`, `URL`, `Debug`.
 Секции транспортов: `Type` (по умолчанию имя секции), `Priority` (по умолчанию
-50), `URL`, `Dial` / `Listen` (direct) и `Token` / `UID` (MAX). `.conf` с
+50), `URL`; для script также `Path`, `Pubkey`, `Name` и `Params`. `.conf` с
 секциями транспортов всегда запускается как согласованная сессия.
 
 ### Раздача выходной ноды через QR-код
@@ -499,21 +497,19 @@ URL = YOUR_YANDEX_DOC_URL
 Запустите выходную ноду с `--share`, и она напечатает ссылку `openflux://` и
 её QR-код (в терминале или в логе сервиса). Клиент сканирует его или
 открывает ссылку и получает транспорты ноды, приоритеты, режим сессии, ключ и
-контекст шифрования, а `direct` указывает на саму ноду:
+контекст шифрования, а `--share` печатает ссылку и QR:
 
 ```
 ./openflux --role=exit --mode=l3 --negotiate \
-    --transports=direct:100,yandex:50 --direct-listen=0.0.0.0:8445 \
-    --encryption-key-file=secret.txt --url="YOUR_YANDEX_DOC_URL" \
-    --share --share-host=EXIT_PUBLIC_IP
+    --transports=dion:100,mailru:50 \
+    --encryption-key-file=secret.txt --url="DION_EVENT_LINK" \
+    --share
 ```
 
 - В ссылке лежит ключ шифрования: обращайтесь с ней и с QR-кодом как с файлом
   ключа.
-- `--share-host` - адрес, по которому клиенты подключаются к `direct`; по
-  умолчанию первый публичный IPv4 хоста.
-- MAX в ссылку не попадает (токен принадлежит одному аккаунту), Cups.online
-  тоже, если комнаты создаются при старте.
+- `--share-host` оставлен для совместимости и игнорируется (`direct` удалён).
+- Cups.online/avito не попадают в ссылку, пока комнаты не созданы при старте.
 - Формат и отрисовка QR находятся в пакете `share` (`Encode`, `Decode`,
   `PNG`, `Bitmap`, `Terminal`), им могут пользоваться и приложения.
 
@@ -526,8 +522,7 @@ URL = YOUR_YANDEX_DOC_URL
   открывает страницу во встроенном браузере и отвечает cookies
   (`CookiesOffer`); транспорт применяет их и переподключается.
 - **То же на выходной ноде**: нода сообщает об этом клиенту управляющим
-  сообщением по любому транспорту, который ещё работает (например, `direct`,
-  пока застрял документ). Клиент передаёт это приложению как `CookiesRequest`
+  сообщением по любому транспорту, который ещё работает (по любому работающему транспорту). Клиент передаёт это приложению как `CookiesRequest`
   с `remote: true` и `proxy`: локальным HTTP-прокси, соединения которого
   выходят через туннель и ноду, так что проверка проходится с адреса ноды.
   Приложение отвечает с `remote: true`, и нода применяет cookies. TCP-стек
@@ -554,28 +549,24 @@ URL = YOUR_YANDEX_DOC_URL
 
 ```
 # Отправитель: залить 100 MB
-./openflux --role=bench-send --bench-bytes=100 --transport=yandex --url="..."
+./openflux --role=bench-send --bench-bytes=100 --transport=dion --url="DION_EVENT_LINK"
 
 # Приёмник: измерить goodput
-./openflux --role=bench-sink --transport=yandex --url="..."
+./openflux --role=bench-sink --transport=dion --url="DION_EVENT_LINK"
 ```
 
 ### Другие транспорты
 
 ```
-# Yandex Volga (HTTP relay + WS)
-./openflux --role=exit --mode=l3 --transport=vyandex --url="..." --debug
+# DION (WebRTC DataChannel)
+./openflux --role=exit --mode=l3 --transport=dion --url="DION_EVENT_LINK" --debug
 
-# MAX / OneMe (WebRTC DataChannel)
-./openflux --role=exit --mode=l3 --transport=oneme \
-    --maxToken="..." --maxUid="..." --debug
+# Yandex Telemost (SFU)
+./openflux --role=exit --mode=l3 --transport=telemost --url="TELEMOST_ROOM_LINK" --debug
 
 # Cups.online (Centrifugo-комнаты)
 ./openflux --role=exit --mode=l3 --transport=cupsonline --debug
 # печатает base64-список комнат; передайте его клиенту через --url
-
-# Yandex Board (WS)
-./openflux --role=exit --mode=l3 --transport=boards --url="..." --debug
 
 # Mail.ru Docs (WS)
 ./openflux --role=exit --mode=l3 --transport=mailru \
@@ -590,7 +581,7 @@ URL = YOUR_YANDEX_DOC_URL
 |------|----------|--------------|----------|
 | `--role` | `-r` | `client` | `client` \| `exit` \| `bench-send` \| `bench-sink` |
 | `--inbound` | `-i` | (платформа) | `tun` (macOS/Windows через Wintun) \| `socks5` |
-| `--transport` | `-t` | `yandex` | `yandex` \| `vyandex` \| `boards` \| `oneme` \| `cupsonline` | `mailru` | `telemost` |\| `mailru` |
+| `--transport` | `-t` | `dion` | `dion` \| `telemost` \| `ktalk` \| `mailru` \| `cupsonline` \| `avito` \| `mts` \| `bitrix` \| `bitrix-call` \| `pruffme` \| `ok` \| `script` |
 | `--mode` | `-m` | `l3` | Режим выходной ноды: `l3` \| `l4` |
 | `--codec` | `-c` | `batched` | `batched` \| `legacy` |
 | `--url` | `-u` | `http://#` | URL документа |
@@ -601,23 +592,17 @@ URL = YOUR_YANDEX_DOC_URL
 | `--sensitive` | | `false` | Ещё и ключи, а с `-ddd` — расшифрованные фреймы (куки, токены) |
 | `--encryption-key-file` | | | Файл с общим секретом для AES-256-GCM |
 | `--session-context` | | (вычисляется) | KDF-контекст ключа; по умолчанию `--url`, иначе URL транспорта с наивысшим приоритетом, иначе `http://#` |
-| `--maxToken` | | | Токен авторизации MAX (`--transport=oneme`) |
-| `--maxUid` | | | ID пользователя MAX (`--transport=oneme`) |
 | `--bench-bytes` | | `0` | Сколько MB залить (`--role=bench-send`) |
 | `--bench-compressible` | | `false` | Сжимаемый payload (bench) |
 | `--negotiate` | | `false` | Аутентифицированная сессия (на обеих сторонах) |
 | `--max-packet-size` | | `65000` | Максимальный IPv4-пакет в сессии (1280..65000) |
-| `--transports` | | | Транспорты сессии с приоритетами, например `direct:100,yandex:50` |
-| `--direct-dial` | | | Адрес выходной ноды для `direct` (клиент) |
-| `--direct-listen` | | | Адрес прослушивания для `direct` (выходная нода) |
-| `--yandex-url`, `--vyandex-url`, `--boards-url`, `--mailru-url`, `--cupsonline-url` | | | Ссылка на документ по типу транспорта в сессии |
-| `--yandex-cookies-file` | | | Netscape `cookies.txt` с логином Яндекса, для `vyandex` |
-| `--oneme-token`, `--oneme-uid` | | | Данные MAX в сессии |
+| `--transports` | | | Транспорты сессии с приоритетами, например `dion:100,mailru:50` |
+| `--mailru-url`, `--cupsonline-url` | | | Ссылка на документ по типу транспорта в сессии |
 | `--config` | | | Файл `.conf`; флаги важнее него |
 | `--cookie-store` | | `./cookies-<transport>.json` | Файл с cookies |
 | `--ipc-socket` | | | Unix-сокет для приложения (запросы капчи, cookies) |
 | `--share` | | `false` | Выходная нода: напечатать ссылку `openflux://` и QR-код для клиентов |
-| `--share-host` | | (первый публичный IPv4) | Выходная нода: адрес для `direct` в этой ссылке |
+| `--share-host` | | | Устаревший адрес `direct` в ссылке (игнорируется) |
 | `--node-wizard` | | | Единственный аргумент: запускает протокол развёртывания по JSON-over-stdio вместо обычного запуска CLI (см. [Ключевые особенности](#ключевые-особенности)) |
 | `--parse-link` | | | `--parse-link <ссылка\|->`: читает ссылку openflux:// (`-`: из stdin) и печатает JSON `{"config","context"}` или `{"error","code","param"}` — тот же разбор, что у всех клиентов |
 | `--make-link` | | | `--make-link <json\|->`: собирает ссылку из конфигурации (`-`: из stdin) и печатает `{"link","config","context"}` или ошибку — так ссылку выпускает любой клиент |

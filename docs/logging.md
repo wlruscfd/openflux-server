@@ -11,7 +11,7 @@
 still clamp to 3. A bare `--debug` (no value) means `1`. These are expanded
 before flag parsing (`expandShortFlags` in `main.go`), so `-d --role=exit`
 and `--debug=1 --role=exit` are equivalent - but a single-dash *long* flag
-that happens to start with `d`, like `-direct-listen=:9000`, is left alone.
+that happens to start with `d`, like `-dion-guests=2`, is left alone.
 
 The same levels apply to the no-VPS PHP exit's `--mode=stream` path, just
 framed around mux frames instead of IP packets: `-d` prints one line per

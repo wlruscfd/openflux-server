@@ -11,8 +11,8 @@
 >   `build_android_aar.sh`); upstream's own bridge stays in `mobile/`.
 > - `gateway/` - a userland TUN-to-dialer gateway for the VPN mode.
 > - Transports and layers upstream does not have: `mts` (MTS Link Boards), token-keyed end-to-end encryption
->   (`transport/tokenkey.go`, a key's token is the secret) and Yandex self-compression, a raw-socket exit mode with a
->   disjoint port range per key (`--port-range-size`), native Yandex captcha handling with a cookie hand-off from the app.
+>   (`transport/tokenkey.go`, a key's token is the secret), a raw-socket exit mode with a disjoint port range
+>   per key (`--port-range-size`) and DION/Telemost/KTalk/Tolк support.
 >
 > Sibling repos: [openflux-app](https://github.com/wlruscfd/openflux-app) (Android client),
 > [openflux-deploy](https://github.com/wlruscfd/openflux-deploy) (one-command installers for the controlplane and a node).
@@ -63,7 +63,7 @@ The original code is provided **as is**, **without any warranties**.
 >
 > **OpenFlux-Android** built by [@damnurmum](https://github.com/damnurmum) - an
 > Android client with a system-wide VPN and a local SOCKS5 proxy mode, connection
-> profiles, multi-transport sessions with failover (direct included), SmartCaptcha
+> profiles, multi-transport sessions with failover (including script transports), SmartCaptcha
 > and login handling in a WebView (the exit node's too, passed through the tunnel
 > from its address), the phone as an l4 exit node, Kill Switch and per-app and
 > per-domain routing. Also contributed end-to-end encryption (#38), the Mail.ru
@@ -87,7 +87,7 @@ The original code is provided **as is**, **without any warranties**.
 Client (any):  macOS (utun) / Linux / Windows / iOS (packet tunnel) / Android
                     |
                     v
-               Transport (Yandex.Docs / Volga / Board / MAX / Cups / Mail.ru / Direct / script)
+               Transport (DION / Telemost / KTalk / Mail.ru / Cups / Avito / MTS / Bitrix / Pruffme / script)
                     |
                     v
                Exit node  -->  Internet
@@ -109,10 +109,10 @@ go mod tidy
 go build -o openflux .
 
 # Exit node, L4 backend (any OS, no root)
-./openflux --role=exit --mode=l4 --transport=yandex --url="YOUR_YANDEX_DOC_URL"
+./openflux --role=exit --mode=l4 --transport=dion --url="DION_EVENT_LINK"
 
 # Client, SOCKS5 (point a browser at 127.0.0.1:1080)
-./openflux --role=client --inbound=socks5 --transport=yandex --url="YOUR_YANDEX_DOC_URL"
+./openflux --role=client --inbound=socks5 --transport=dion --url="DION_EVENT_LINK"
 ```
 
 See [docs/architecture.md](docs/architecture.md) for the `l3` (root,
@@ -121,8 +121,8 @@ Linux-only, faster) backend and the macOS/Windows full-tunnel clients, and
 
 ## Highlights
 
-- **Pluggable native transports** - Yandex.Docs, Yandex Volga, Yandex Board,
-  MAX/OneMe, Cups.online, Mail.ru Docs, Direct.
+- **Pluggable native transports** - DION, Telemost, Kontur.Talk, Mail.ru Docs,
+  Cups.online, Avito, MTS, plus signed scripted packages (Bitrix, Pruffme, script).
 - **Scripted transports** - a signed JS engine (`transport/script`, goja)
   for writing new transports without touching Go or rebuilding the core.
   See [docs/scripted-transports.md](docs/scripted-transports.md).

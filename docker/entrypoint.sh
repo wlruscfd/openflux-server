@@ -10,7 +10,7 @@
 set -eu
 
 role="${ROLE:-client}"
-transport="${TRANSPORT:-yandex}"
+transport="${TRANSPORT:-dion}"
 listen="${SOCKS5_LISTEN:-:1080}"
 
 case "$role" in
@@ -22,9 +22,9 @@ case "$role" in
 esac
 
 case "$transport" in
-  yandex|vyandex|oneme) ;;
+  dion|ktalk|telemost|mailru|cupsonline|mts|avito|bitrix|bitrix-call|pruffme|ok|script) ;;
   *)
-    echo "TRANSPORT must be one of yandex, vyandex, oneme (got '$transport')" >&2
+    echo "TRANSPORT must be one of dion, ktalk, telemost, mailru, cupsonline, mts, avito, bitrix, bitrix-call, pruffme, ok, script (got '$transport')" >&2
     exit 2
     ;;
 esac
@@ -37,12 +37,6 @@ fi
 
 if [ -n "${URL:-}" ]; then
   set -- "$@" --url "$URL"
-fi
-if [ -n "${MAX_TOKEN:-}" ]; then
-  set -- "$@" --maxToken "$MAX_TOKEN"
-fi
-if [ -n "${MAX_UID:-}" ]; then
-  set -- "$@" --maxUid "$MAX_UID"
 fi
 if [ -n "${LOCAL_IP:-}" ]; then
   # Optional: pin the egress IP (alias IP) so the RST drop could be scoped

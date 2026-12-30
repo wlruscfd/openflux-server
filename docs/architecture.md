@@ -9,7 +9,7 @@ Any client works with either exit backend. `--mode` is chosen on the
 Client (any):  macOS (utun) / Linux / Windows / iOS (packet tunnel) / Android
                     |
                     v
-               Transport (Yandex.Docs / Volga / Board / MAX / Cups / Mail.ru / Direct / script)
+               Transport (DION / Telemost / KTalk / Mail.ru / Cups / Avito / MTS / Bitrix / Pruffme / script)
                     |
                     v
                Exit node  -->  Internet
@@ -77,8 +77,8 @@ RSTs generated locally by the exit-node kernel.
   a plain HTTP proxy (CONNECT and plain requests) through the same tunnel.
 - **iOS packet tunnel** - NEPacketTunnelProvider, pure L3 forwarding.
 
-`netbind/` is what keeps the core's *own* connections (to Yandex, to a
-direct exit, etc.) off its own tunnel on Windows: every outbound socket is
+`netbind/` is what keeps the core's *own* connections (to carrier hosts
+such as DION, Telemost or Mail.ru, etc.) off its own tunnel on Windows: every outbound socket is
 bound to the interface that currently carries the default route
 (`IP_UNICAST_IF`), the same role Android's VPN-exclude and iOS's extension
 sandboxing play on those platforms.
@@ -109,14 +109,15 @@ OpenFlux/
     compressor.go                  # Legacy per-packet LZ4 codec
     encrypted.go                   # Optional AES-256-GCM wrapper
     session.go                     # Negotiated multi-transport session
-    direct.go                      # Direct TCP transport
     cookies.go, cookiestore.go     # Cookie exchange and persistence
     error_notifier.go              # Out-of-band errors (captcha, login)
     control/                       # Envelope and control messages
     manager/                       # Transports, cookies and checks per session
     ipc/                           # App <-> core IPC over a Unix socket
-    yandex/                        # Yandex.Docs, Volga, Board, captcha solver
-    oneme/                         # MAX Messenger backend
+    yandex/                        # Telemost backend (telemost*.go, shared WebRTC helpers)
+    ktalk/                         # Kontur.Talk backend
+    mts/                           # MTS Link Boards backend
+    avito/                         # Avito rooms backend
     cupsonline/                    # Cups.online backend
     dion/                          # DION WebRTC DataChannel (chat signaling only)
     mailru/                        # Mail.ru Docs backend
@@ -184,10 +185,10 @@ Measure raw goodput through the transport, without touching the host network:
 
 ```bash
 # Sender: push 100 MB
-./openflux --role=bench-send --bench-bytes=100 --transport=yandex --url="..."
+./openflux --role=bench-send --bench-bytes=100 --transport=dion --url="DION_EVENT_LINK"
 
 # Receiver: measure goodput
-./openflux --role=bench-sink --transport=yandex --url="..."
+./openflux --role=bench-sink --transport=dion --url="DION_EVENT_LINK"
 ```
 
 ## Known limitations

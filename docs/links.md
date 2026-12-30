@@ -1,21 +1,23 @@
 # Links and QR codes (`openflux://`)
 
 An exit can print a link and QR code that sets a client up by scanning
-instead of copying keys and document URLs by hand:
+instead of copying keys and room/document URLs by hand:
 
 ```bash
 ./openflux --role=exit --mode=l3 --negotiate \
-    --transports=direct:100,yandex:50 --direct-listen=0.0.0.0:8445 \
-    --encryption-key-file=secret.txt --url="YOUR_YANDEX_DOC_URL" \
-    --share --share-host=EXIT_PUBLIC_IP
+    --transports=dion:100,mailru:50 \
+    --encryption-key-file=secret.txt --url="DION_EVENT_LINK" \
+    --share
 ```
 
 - The link contains the encryption key: treat it and the QR code like the
   key file.
-- `--share-host` is the address clients dial for `direct`; by default the
-  first public IPv4 of the host.
-- MAX is left out (a token belongs to one account), and so is Cups.online
-  when its rooms are created at startup.
+- `--share-host` is kept for compatibility only and ignored: `direct` was
+  removed; links carry supported room/document carriers.
+- Cups.online/avito are omitted while their rooms are not created yet.
+- Old links with removed transport types (`yandex`, `vyandex`,
+  `yandex_multistream`, `boards`, `oneme`, `direct`) are rejected with
+  `unknown_transport`.
 
 ## Format
 
@@ -30,10 +32,11 @@ package (`share.go`). The JSON payload (`share.Config`):
   "secret": "shared encryption secret",
   "context": "encryption context (the exit's --url)",
   "mode": "",
-  "transports": [{"type": "yandex", "url": "..."}, {"type": "direct", "dial": "host:port"}]
+  "transports": [{"type": "dion", "url": "..."}, {"type": "mailru", "url": "..."}]
 }
 ```
 
+Supported link types: `mailru`, `cupsonline`, `telemost`, `ktalk`, `dion`.
 `mode` is `""` for the classic packet tunnel, or `"stream"` for a link to
 the no-VPS PHP exit - see [phpbox.md](phpbox.md). A reader that predates
 the `mode` field ignores it and would run the classic tunnel against a
@@ -56,15 +59,14 @@ apps word for their own users, never free text from the core.
 ./openflux --parse-link -
 
 # Build a link for a share configuration (or "-" to read the JSON from stdin)
-./openflux --make-link '{"transports":[{"type":"yandex","url":"..."}],"secret":"..."}'
+./openflux --make-link '{"transports":[{"type":"mailru","url":"..."}],"secret":"..."}'
 ```
 
 Error codes (`share.Code*`): `not_link`, `unsupported_version`,
 `case_changed`, `damaged` (not base64url/DEFLATE: mangled or cut in
 transit), `too_large`, `bad_payload`, `bad_config`, `no_transports`,
 `several_need_session`, `session_secret`, `short_secret`, `unknown_codec`,
-`not_shareable` (MAX), `unknown_transport`, `direct_no_dial`,
-`direct_needs_session`, `unknown_mode`, `stream_transport`,
+`unknown_transport`, `unknown_mode`, `stream_transport`,
 `stream_one_transport`, `stream_plain_only`.
 
 `openflux://` links tolerate base64 padding, the standard alphabet,
@@ -73,7 +75,8 @@ terminals), and count a secret's minimum length in characters the way
 Kotlin counts them, not bytes - so the same rule rejects a too-short secret
 identically on every client. `share/compat_test.go` freezes links written
 by earlier builds as literals that must keep reading, so a format change
-can't silently break an old link.
+can't silently break an old link (links with removed transport types now
+return `unknown_transport`).
 
 ## On the no-VPS PHP exit
 

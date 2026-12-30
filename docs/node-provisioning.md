@@ -20,9 +20,8 @@ only on stdin and never reach the log or the command line.
   changed file on GitHub is never run), and runs it.
 - Each channel is an independent node (its own document/carrier mix, key,
   port and systemd instance) - installing one never touches another.
-- A channel's carrier can be any mix of a Yandex document, a Mail.ru public
-  document and cups.online rooms besides `direct`
-  (`provision.ChannelTransport`); the rooms are created by the app
+- A channel's carrier can be any mix of a Mail.ru public document and
+  cups.online rooms (`provision.ChannelTransport`); the rooms are created by the app
   (`cupsonline.CreateRoomList`) so the node keeps them, and its link,
   across restarts.
 - `provision.ShareLink` builds the finished node's `openflux://` link from
@@ -32,7 +31,9 @@ only on stdin and never reach the log or the command line.
 ## Protocol methods
 
 `newChannel`, `connect`, `disconnect`, `plan`, `apply`, `remove`,
-`checkDocument`, `createRooms`, `shareLink` (see `node_wizard.go`). A new
+`createRooms`, `shareLink` (see `node_wizard.go`). `checkDocument` is kept
+for compatibility and returns an explicit error because the `yandex`
+transport was removed. A new
 server's host key comes back as `{"hostKey": "...", "trust": true}` so the
 user can compare the fingerprint before trusting it; a changed key comes
 back with `"mismatch": true`.

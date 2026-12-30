@@ -22,11 +22,11 @@ any other.
 
 ## What ships today
 
-`transport/script/js/` has the shipped scripts: `yandex.js`, `vyandex.js`,
-`boards.js`, `mailru.js`, `cupsonline.js`, `oneme-webrtc.js` and
-`oneme-iceinject.js` (each with a detached `.sig`) - scripted ports of the
-native transports, used as the real test bed for the engine. `js/src/` holds
-their shared, un-bundled sources (see `cmd/scriptbundle` below).
+`transport/script/js/` has the shipped scripts: `mailru.js`, `cupsonline.js`
+and `bitrix-call.js` (each with a detached `.sig`); `template.js` is the
+script template and `js/src/` holds the un-bundled source for `bitrix-call.js`
+(see `cmd/scriptbundle` below). The managed node also embeds the signed
+`pruffme`, `bitrix` and `bitrix-call` packages through `nodeagent/scriptpkgs/`.
 
 ## The host API
 
@@ -45,11 +45,10 @@ any of this ever runs:
   on a silent connection instead of hanging forever.
 - `registerCarrierHost(host)` - declares a hostname or URL host as an
   address of this script transport so carrier routing can associate it with
-  the transport's carrier (`bitrix` and other known carriers only; a dynamic
-  host cannot take over another carrier's host). HTTP and WebSocket
-  connections of script transports go through the same `transport.DialContext`
-  hook as native transports. A script that does not call this keeps the
-  legacy behavior of registering each host it actually dials.
+  the transport's carrier (`bitrix` and other known carriers only; a dynamic host
+  cannot take over another carrier's host). HTTP and WebSocket connections of script transports go through the same `transport.DialContext`
+  hook as native transports. A script that does not call this keeps the legacy behavior of
+  registering each host it actually dials.
 - `udp.open(addr, opts?)` - a dialed (fixed-remote) UDP datagram socket,
   same shape as `ws.open`'s socket.
 - `httpserver.listen(handler, port?)` - **a script's own setup/mini-app
@@ -88,7 +87,7 @@ any of this ever runs:
   - `raise(kind, payload)` (JS -> Go) carries an event upward - any `kind`
     reaches whatever the host registered via `SetEventHandler`;
     `"captchaRequired"` and `"needsSetup"` additionally reach
-    `SetErrorNotifier`, the same path the native yandex/mailru transports'
+    `SetErrorNotifier`, the same path the native mailru transport's
     captcha signal takes, carrying `payload.url` (a real site, or the
     script's own loopback server), `payload.html` (the script's own page)
     and `payload.reason`. For those two kinds the payload is checked first
@@ -211,7 +210,7 @@ reference for the contract above.
   `.js` exactly as the real factory does, starts it against a real URL, and
   prints every state/event transition and received packet until the
   deadline. `-cookies-file` lets an out-of-band-solved captcha unblock a
-  yandex-family script. `-burst`/`-burst-size` measure real submission
+  script that uses HTTP cookies. `-burst`/`-burst-size` measure real submission
   throughput. `-settings` opens the script's settings wizard and prints what a
   Save would hand to the script (`-param` prefills, `-lang ru|en`); a setup page
   the script raises is served on `127.0.0.1` with `window.openfluxSubmit` in it
@@ -220,8 +219,7 @@ reference for the contract above.
   into one self-contained file (a plain regex scan, not a real JS parser;
   fine for this project's own sources, not meant for arbitrary third-party
   JS). Sign the *output* of this tool, not the pre-bundled sources - see
-  `js/src/` for the un-bundled shared code (e.g. the SmartCaptcha solver
-  shared by `yandex.js`/`vyandex.js`/`boards.js`).
+  `js/src/` for the un-bundled source.
 
 These three tools are also cross-compiled and published by the nightly
 channel - see [building-and-releases.md](building-and-releases.md).
@@ -245,9 +243,9 @@ package so id, version, wire, api and the SHA-256 cannot disagree with what is
 actually published:
 
 ```json
-{ "format": 1, "id": "vyandex",
-  "channels": { "stable": { "version": "1.4.0", "wire": 2, "api": 1,
-                            "url": "vyandex-1.4.0.flux", "sha256": "…",
+{ "format": 1, "id": "mailru",
+  "channels": { "stable": { "version": "1.1.0", "wire": 1, "api": 1,
+                            "url": "mailru-1.1.0.flux", "sha256": "…",
                             "mirrors": ["https://…"], "notes": "…" } } }
 ```
 
