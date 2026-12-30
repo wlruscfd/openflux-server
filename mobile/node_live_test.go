@@ -20,8 +20,8 @@ func TestNodeLive(t *testing.T) {
 	specs, _ := json.Marshal(map[string]interface{}{
 		"context": doc,
 		"transports": []map[string]interface{}{
-			{"name": "vyandex", "type": "vyandex", "url": doc, "priority": 100, "params": map[string]interface{}{}},
-			{"name": "direct", "type": "direct", "priority": 50, "params": map[string]interface{}{"dial": os.Getenv("OPENFLUX_TEST_DIRECT")}},
+			{"name": "mailru", "type": "mailru", "url": doc, "priority": 100, "params": map[string]interface{}{}},
+			{"name": "dion", "type": "dion", "url": os.Getenv("OPENFLUX_TEST_DIRECT"), "priority": 50, "params": map[string]interface{}{}},
 		},
 	})
 	out := NodeVerify(string(specs), os.Getenv("OPENFLUX_TEST_KEY"), os.Getenv("OPENFLUX_TEST_EXPECT"), 60)
@@ -45,7 +45,7 @@ func okResult(t *testing.T, out string) bool {
 }
 
 func TestNodeShareLinkRoundTrip(t *testing.T) {
-	link, err := NodeShareLink("Моя нода", `[{"type":"vyandex","url":"https://docs.yandex.ru/edit/d/abcdefghijklmnopqrstuv"}]`, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "203.0.113.5", 30123)
+	link, err := NodeShareLink("Моя нода", `[{"type":"mailru","url":"https://cloud.mail.ru/public/AbCd/EfGh"}]`, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "203.0.113.5", 30123)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,14 +57,14 @@ func TestNodeShareLinkRoundTrip(t *testing.T) {
 		Negotiate  bool   `json:"negotiate"`
 		Context    string `json:"context"`
 		Transports []struct {
-			Type, URL, Dial string
-			Priority        int
+			Type, URL string
+			Priority  int
 		} `json:"transports"`
 	}
 	if err := json.Unmarshal([]byte(raw), &c); err != nil {
 		t.Fatal(err)
 	}
-	if !c.Negotiate || c.Context == "" || len(c.Transports) != 2 || c.Transports[1].Dial != "203.0.113.5:30123" {
+	if !c.Negotiate || c.Context == "" || len(c.Transports) != 1 || c.Transports[0].Type != "mailru" {
 		t.Fatalf("unexpected config: %s", raw)
 	}
 }

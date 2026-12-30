@@ -10,10 +10,6 @@ import (
 	"github.com/p1neappleXpress/OpenFlux/transport/registry"
 )
 
-// yandexCookiesFile is --yandex-cookies-file: a Netscape cookies.txt with
-// a Yandex login that every vyandex transport starts with.
-var yandexCookiesFile string
-
 var avitoCookiesStr = os.Getenv("AVITO_COOKIES")
 
 // transportFactory builds a raw transport from a control.TransportConfig.
@@ -31,10 +27,9 @@ func transportFactory(baseCfg transport.TransportConfig, isExit bool) manager.Fa
 			return nil, fmt.Errorf("factory: nil config")
 		}
 		return registry.New(cfg.Type, cfg.URL, cfg.Params, registry.Options{
-			Base:              baseCfg,
-			IsExit:            isExit,
-			YandexCookiesFile: yandexCookiesFile,
-			AvitoCookies:      avitoCookiesStr,
+			Base:         baseCfg,
+			IsExit:       isExit,
+			AvitoCookies: avitoCookiesStr,
 		})
 	}
 }

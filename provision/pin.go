@@ -7,7 +7,7 @@ package provision
 const (
 	PinnedRepo   = "p1neappleXpress/OpenFlux"
 	PinnedCommit = "fc5647767c9daba6571ec3157f9be9b6ffe6e551"
-	PinnedSHA256 = "f9fcf36595858bdf135d3044a694092095fd38f24e2739f86d80eb31d32ad98c"
+	PinnedSHA256 = "433edb136fb3f4201db8f50ead3f63a17bdced4c17c749ac4f8e2c3fe34aefdf"
 )
 
 // Pinned returns the script location for this build.

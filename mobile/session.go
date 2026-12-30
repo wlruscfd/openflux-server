@@ -70,11 +70,7 @@ func parseSessionSpecs(specsJSON string) (specs []sessionSpec, context string, a
 func contextSources(specs []sessionSpec) []transport.ContextSource {
 	out := make([]transport.ContextSource, len(specs))
 	for i, s := range specs {
-		url := s.URL
-		if s.Type == "direct" {
-			url = ""
-		}
-		out[i] = transport.ContextSource{Type: s.Type, URL: url, Priority: s.Priority}
+		out[i] = transport.ContextSource{Type: s.Type, URL: s.URL, Priority: s.Priority}
 	}
 	return out
 }
@@ -155,7 +151,7 @@ func buildSessionWith(specsJSON, secret string, exit bool, opt sessionOptions) (
 		if err := m.Add(spec.Name, spec.Type, raw, spec.Priority, provider); err != nil {
 			return nil, nil, err
 		}
-		if spec.Type != "direct" && spec.Type != "oneme" {
+		if spec.URL != "" {
 			m.SetURL(spec.Name, spec.URL)
 		}
 		if provider != nil {

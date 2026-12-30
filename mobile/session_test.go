@@ -3,7 +3,6 @@ package mobile
 import (
 	"encoding/json"
 	"fmt"
-	"net"
 	"testing"
 	"time"
 
@@ -12,17 +11,9 @@ import (
 
 const testSecret = "mobile session test secret"
 
-// The phone must derive the same encryption context as an exit started with
-// --url=<doc> and reach it over direct.
-func TestBuildSessionConnectsOverDirect(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
-
-	const doc = "https://docs.example/d"
+func TestBuildSessionConnectsOverMock(t *testing.T) {
+	installMockFactory(t)
+	const room = "mock://session-test"
 	exit, err := transport.NewSession(transport.PeerParameters{
 		Capabilities:  transport.CapabilityIPv4 | transport.CapabilityTCP | transport.CapabilityUDP,
 		MaxPacketSize: transport.MaxNegotiatedPacket,
@@ -30,9 +21,7 @@ func TestBuildSessionConnectsOverDirect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dcfg := transport.DefaultDirectConfig()
-	dcfg.ListenAddr, dcfg.IsExit = addr, true
-	if err := exit.AddTransport("direct", transport.NewDirectTransport(transport.DefaultConfig(), dcfg), testSecret, doc, 100); err != nil {
+	if err := exit.AddTransport("mock", newMockTransport(room, true), testSecret, room, 100); err != nil {
 		t.Fatal(err)
 	}
 	if err := exit.Start(); err != nil {
@@ -40,21 +29,17 @@ func TestBuildSessionConnectsOverDirect(t *testing.T) {
 	}
 	defer exit.Stop()
 
-	// yandex never connects here (no such document); direct carries it.
-	specs := fmt.Sprintf(`[
-		{"name":"direct","type":"direct","priority":100,"params":{"dial":%q}},
-		{"name":"yandex","type":"yandex","url":%q,"priority":50}
-	]`, addr, doc)
+	specs := fmt.Sprintf(`[{"name":"mock","type":"mock","url":%q,"priority":100}]`, room)
 	phone, err := buildSession(specs, testSecret, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer phone.Stop()
 	if err := phone.Start(); err != nil {
-		t.Fatalf("handshake over direct: %v", err)
+		t.Fatalf("handshake over mock: %v", err)
 	}
-	if got := CurrentTransport(); got != "direct" {
-		t.Fatalf("CurrentTransport = %q, want direct", got)
+	if got := CurrentTransport(); got != "mock" {
+		t.Fatalf("CurrentTransport = %q, want mock", got)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for !exit.IsConnected() {
@@ -80,14 +65,14 @@ func contextOf(t *testing.T, specs []sessionSpec) string {
 
 func TestSessionContextPrefersHighestPriorityURL(t *testing.T) {
 	specs := []sessionSpec{
-		{Name: "mailru", Type: "mailru", URL: "https://cloud.example/m", Priority: 10},
-		{Name: "direct", Type: "direct", Priority: 100},
-		{Name: "yandex", Type: "yandex", URL: "https://docs.example/d", Priority: 50},
+		{Name: "mailru", Type: "mailru", URL: "https://cloud.mail.ru/public/AbCd/EfGh", Priority: 10},
+		{Name: "dion", Type: "dion", Priority: 100, URL: "https://dion.vc/event/test"},
+		{Name: "telemost", Type: "telemost", URL: "https://telemost.yandex.ru/j/1", Priority: 50},
 	}
-	if got := contextOf(t, specs); got != "https://docs.example/d" {
+	if got := contextOf(t, specs); got != "https://dion.vc/event/test" {
 		t.Fatalf("context = %q", got)
 	}
-	if got := contextOf(t, []sessionSpec{{Name: "direct", Type: "direct"}}); got != "http://#" {
+	if got := contextOf(t, []sessionSpec{{Name: "dion", Type: "dion"}}); got != "http://#" {
 		t.Fatalf("context without URLs = %q", got)
 	}
 }
@@ -97,9 +82,9 @@ func TestSessionContextPrefersHighestPriorityURL(t *testing.T) {
 func TestSessionContextSkipsCupsonline(t *testing.T) {
 	specs := []sessionSpec{
 		{Name: "cupsonline", Type: "cupsonline", URL: "room-list", Priority: 100},
-		{Name: "yandex", Type: "yandex", URL: "https://docs.example/d", Priority: 50},
+		{Name: "telemost", Type: "telemost", URL: "https://telemost.yandex.ru/j/1", Priority: 50},
 	}
-	if got := contextOf(t, specs); got != "https://docs.example/d" {
+	if got := contextOf(t, specs); got != "https://telemost.yandex.ru/j/1" {
 		t.Fatalf("context = %q", got)
 	}
 	if got := contextOf(t, specs[:1]); got != "http://#" {
@@ -109,7 +94,7 @@ func TestSessionContextSkipsCupsonline(t *testing.T) {
 
 // A link's explicit context wins, and the derived one stays an alternate.
 func TestSessionContextFromLink(t *testing.T) {
-	_, ctx, alts, err := parseSessionSpecs(`{"context":"https://x/ctx","transports":[{"name":"yandex","type":"yandex","url":"https://docs.example/d","priority":100}]}`)
+	_, ctx, alts, err := parseSessionSpecs(`{"context":"https://x/ctx","transports":[{"name":"telemost","type":"telemost","url":"https://telemost.yandex.ru/j/1","priority":100}]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +103,7 @@ func TestSessionContextFromLink(t *testing.T) {
 	}
 	found := false
 	for _, a := range alts {
-		found = found || a == "https://docs.example/d"
+		found = found || a == "https://telemost.yandex.ru/j/1"
 	}
 	if !found {
 		t.Fatalf("derived context missing from alternates %q", alts)

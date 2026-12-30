@@ -29,8 +29,6 @@ import (
 
 var (
 	globalDocUrl string
-	maxToken     string
-	maxUid       string
 	localIP      string
 )
 
@@ -108,34 +106,22 @@ const (
 // that can be refreshed via the NegotiatedTransport control channel.
 func transportHasCookies(t string) bool {
 	switch t {
-	case "yandex", "vyandex", "boards", "mailru", "cupsonline":
+	case "mailru", "cupsonline":
 		return true
 	}
 	return false
 }
 
-// sessionCookieKey is cookieKey for a transport of a Session. A script
-// transport keeps what its setup page was given (a token, a pairing) in the
-// same store, so the user is not asked again at the next start; its key names
-// the script, because two scripts may share one URL.
-func sessionCookieKey(spec transportSpec, maxUid string) string {
+func sessionCookieKey(spec transportSpec) string {
 	if spec.Type == "script" {
 		name, _ := spec.Params["name"].(string)
 		return "script:" + name + " " + spec.URL
 	}
-	return cookieKey(spec.Type, spec.URL, maxUid)
+	return cookieKey(spec.Type, spec.URL)
 }
 
-// cookieKey identifies a session inside the cookie store. For most transports
-// this is the document URL; for oneme it would be maxUid, but oneme does not
-// use the store at all.
-func cookieKey(transportType, docURL, maxUid string) string {
-	switch transportType {
-	case "oneme":
-		return maxUid
-	default:
-		return docURL
-	}
+func cookieKey(transportType, docURL string) string {
+	return docURL
 }
 
 // debugCount returns how many d's make up a -d, -dd, -ddd flag, or 0.
@@ -218,7 +204,7 @@ func main() {
 
 	role := flag.String("role", roleClient, "client | exit | bench-send | bench-sink")
 	inbound := flag.String("inbound", "", "tun | socks5 (client only; default: tun on macOS, socks5 elsewhere)")
-	transportType := flag.String("transport", "yandex", "Transport type (yandex, vyandex, oneme, cupsonline, mailru, telemost, ktalk, dion)")
+	transportType := flag.String("transport", "dion", "Transport type (cupsonline, mailru, telemost, ktalk, dion)")
 	mode := flag.String("mode", "", "Exit-node mode: l3 (default; Linux as root, or Windows as Administrator with WinDivert) or l4 (works everywhere)")
 
 	codec := flag.String("codec", codecBatched, "batched (default, zstd+coalescing) or legacy (per-packet LZ4)")
@@ -226,7 +212,7 @@ func main() {
 	maxPacket := flag.Int("max-packet-size", transport.MaxNegotiatedPacket, "Maximum IPv4 packet in negotiated mode (1280..65000); not the Internet path MTU")
 	cookieStorePath := flag.String("cookie-store", "",
 		"Path to the cookie jar file. Default: ./cookies-<transport>.json in the current directory. "+
-			"Ignored for transports without cookies (direct, oneme).")
+			"Ignored for transports without cookies.")
 	encryptionKeyFile := flag.String("encryption-key-file", "",
 		"Optional: encrypt the transport with AES-256-GCM using a shared secret read from this file. "+
 			"Both peers must use the same secret; unset means unencrypted, unchanged behavior")
@@ -235,22 +221,12 @@ func main() {
 			"Default: derived from the document URL (--url, any --<type>-url, or [Transport] URL "+
 			"from --config), falling back to --transport. Only set this to override that derivation.")
 
-	flag.StringVar(&globalDocUrl, "url", "http://#", "Document URL. If u use Yandex.Docs transport")
-	flag.StringVar(&maxToken, "maxToken", "", "MAX Web token. If u use MAX transport")
-	flag.StringVar(&maxUid, "maxUid", "", "MAX call user id. If u use MAX transport")
-	directDial := flag.String("direct-dial", "", "DirectTransport: exit address to dial (client). Requires --encryption-key-file")
-	directListen := flag.String("direct-listen", "", "DirectTransport: local address to listen on (exit). Requires --encryption-key-file")
+	flag.StringVar(&globalDocUrl, "url", "http://#", "Room or document URL for the selected transport")
 	transportsFlag := flag.String("transports", "",
 		"Comma-separated list of transports with priorities, e.g. "+
-			"\"direct:100,yandex:50\". If empty, --transport is used as a single transport.")
-	yandexURL := flag.String("yandex-url", "", "URL for the yandex transport (overrides --url in --transports mode)")
-	vyandexURL := flag.String("vyandex-url", "", "URL for the vyandex transport")
-	flag.StringVar(&yandexCookiesFile, "yandex-cookies-file", "", "Netscape cookies.txt with a Yandex login for vyandex transports")
-	boardsURL := flag.String("boards-url", "", "URL for the boards transport")
+			"\"dion:100,mailru:50\". If empty, --transport is used as a single transport.")
 	mailruURL := flag.String("mailru-url", "", "URL (weblink) for the mailru transport")
 	cupsonlineURL := flag.String("cupsonline-url", "", "URL for the cupsonline transport")
-	onemeToken := flag.String("oneme-token", "", "MAX token for the oneme transport")
-	onemeUID := flag.String("oneme-uid", "", "MAX uid for the oneme transport")
 	scriptPath := flag.String("script-path", "", "Path to the script transport's <name>.flux or <name>.js (needs <name>.js.sig beside a bare .js)")
 	scriptPubkey := flag.String("script-pubkey", "", "Hex-encoded ed25519 public key the script transport's signature is checked against")
 	scriptName := flag.String("script-name", "", "Carrier name for the script transport (default: the name in its own info())")
@@ -301,38 +277,24 @@ ROLE
   -r, --role=bench-sink   Benchmark: receive from transport.
 
 TRANSPORT  (single-transport mode)
-  -t, --transport=yandex       Yandex.Docs over WebSocket. (default)
-  -t, --transport=vyandex      Yandex.Volga over HTTP relay + WS.
-  -t, --transport=oneme        MAX (VK) over WebRTC.
   -t, --transport=cupsonline   Cups.online interview rooms.
   -t, --transport=telemost     Yandex Telemost conference (--url <link>), striped over several participants.
-  -t, --transport=dion        DION conference (--url <event link>).
+  -t, --transport=dion        DION conference (--url <event link>). (default)
   -t, --transport=ktalk       Kontur.Talk conference (--url <room link>): packets ride the XMPP MUC channel.
   -t, --transport=mailru       Mail.ru Docs over WebSocket.
-  -t, --transport=direct       Plain TCP to a self-hosted exit.
   -t, --transport=script       A signed JS (goja) transport. Session only
                                (needs --encryption-key-file): see --script-*.
-  -u, --url=<URL>              Document URL.
+  -u, --url=<URL>              Room or document URL.
 
 TRANSPORTS  (multi-transport session; requires --encryption-key-file)
-      --transports=direct:100,yandex:50
+      --transports=dion:100,mailru:50
                                Comma-separated list of transports with
                                priorities. Higher priority = tried first
                                for the handshake and for control traffic.
                                All listed transports are attached to one
                                Session; IPv4 flows are hashed across them.
-      --yandex-url=<URL>       URL for the yandex transport.
-      --vyandex-url=<URL>      URL for the vyandex transport.
-      --yandex-cookies-file=<path>
-                               Netscape cookies.txt with a Yandex login for
-                               vyandex transports.
-      --boards-url=<URL>       URL for the boards transport.
       --mailru-url=<WEBLINK>   Weblink for the mailru transport.
       --cupsonline-url=<URL>   URL for the cupsonline transport.
-      --oneme-token=<token>    MAX auth token for the oneme transport.
-      --oneme-uid=<uid>        MAX user id for the oneme transport.
-      --direct-dial=<addr>     DirectTransport: exit host:port (client).
-      --direct-listen=<addr>   DirectTransport: listen addr on exit.
       --script-path=<path>     Script transport: path to <name>.flux or
                                <name>.js (needs <name>.js.sig beside a bare
                                .js). Also used with --transport=script.
@@ -491,20 +453,6 @@ DEPRECATED (removed in v2)
 			}
 			if spec.Type == "" {
 				spec.Type = t.Name
-			}
-			if spec.Type == "direct" {
-				spec.Params = map[string]interface{}{
-					"dial":    t.Values["Dial"],
-					"listen":  t.Values["Listen"],
-					"is_exit": isExit,
-				}
-			}
-			if spec.Type == "oneme" {
-				spec.Params = map[string]interface{}{
-					"token": t.Values["Token"],
-					"uid":   t.Values["UID"],
-					"exit":  isExit,
-				}
 			}
 			if spec.Type == "script" {
 				spec.Params = map[string]interface{}{
@@ -708,9 +656,6 @@ DEPRECATED (removed in v2)
 		specs = confTransports
 		// Per-type URL flags still override config values.
 		urls := map[string]string{
-			"yandex":     *yandexURL,
-			"vyandex":    *vyandexURL,
-			"boards":     *boardsURL,
 			"mailru":     *mailruURL,
 			"cupsonline": *cupsonlineURL,
 		}
@@ -721,44 +666,20 @@ DEPRECATED (removed in v2)
 			log.Fatalf("--transports: %v", err)
 		}
 		urls := map[string]string{
-			"yandex":     *yandexURL,
-			"vyandex":    *vyandexURL,
-			"boards":     *boardsURL,
 			"mailru":     *mailruURL,
 			"cupsonline": *cupsonlineURL,
 		}
-		if globalDocUrl != "" && globalDocUrl != "http://#" && urls["yandex"] == "" {
-			urls["yandex"] = globalDocUrl
-		}
 		extra := map[string]map[string]interface{}{
-			"oneme": {"token": *onemeToken, "uid": *onemeUID, "exit": isExit},
-			"direct": {
-				"dial":    *directDial,
-				"listen":  *directListen,
-				"is_exit": isExit,
-			},
 			"script": {"path": *scriptPath, "pubkey": *scriptPubkey, "name": *scriptName},
 		}
 		specs = buildTransportSpecs(parsed, urls, extra)
 	} else {
-		// Named after the type, as --transports and the apps name
-		// carriers: cookie exchange with a Session peer is by name.
 		specs = []transportSpec{{
 			Name:     *transportType,
 			Type:     *transportType,
 			Priority: 100,
 			URL:      globalDocUrl,
 		}}
-		if *transportType == "oneme" {
-			specs[0].Params = map[string]interface{}{
-				"token": maxToken, "uid": maxUid, "exit": isExit,
-			}
-		}
-		if *transportType == "direct" {
-			specs[0].Params = map[string]interface{}{
-				"dial": *directDial, "listen": *directListen, "is_exit": isExit,
-			}
-		}
 		if *transportType == "script" {
 			specs[0].Params = map[string]interface{}{
 				"path": *scriptPath, "pubkey": *scriptPubkey, "name": *scriptName,
@@ -886,7 +807,7 @@ DEPRECATED (removed in v2)
 				if !transportHasCookies(spec.Type) && spec.Type != "script" {
 					continue
 				}
-				if err := managerInst.UseCookieStore(store, spec.Name, sessionCookieKey(spec, maxUid)); err != nil {
+				if err := managerInst.UseCookieStore(store, spec.Name, sessionCookieKey(spec)); err != nil {
 					utils.Debugf("[COOKIE] replay %s: %v", spec.Name, err)
 				}
 			}
@@ -941,13 +862,13 @@ DEPRECATED (removed in v2)
 		// Session needs one), or a bench role.
 		// The types the classic path serves; the registry builds them.
 		switch *transportType {
-		case "boards", "vyandex", "yandex", "oneme", "cupsonline", "mailru", "telemost", "ktalk", "dion":
+		case "cupsonline", "mailru", "telemost", "ktalk", "dion":
 		default:
 			log.Fatalf("Unknown transport type: %s", *transportType)
 		}
 		inner, err := registry.New(*transportType, globalDocUrl,
-			map[string]interface{}{"token": maxToken, "uid": maxUid, "exit": isExit},
-			registry.Options{Base: config, IsExit: isExit, YandexCookiesFile: yandexCookiesFile})
+			map[string]interface{}{},
+			registry.Options{Base: config, IsExit: isExit})
 		if err != nil {
 			log.Fatalf("%s: %v", *transportType, err)
 		}
@@ -961,7 +882,7 @@ DEPRECATED (removed in v2)
 		// Persist cookie exchanger for the legacy path.
 		if store != nil {
 			if ce, ok := inner.(transport.CookieExchanger); ok {
-				key := cookieKey(*transportType, globalDocUrl, maxUid)
+				key := cookieKey(*transportType, globalDocUrl)
 				if jar := store.Load(key); jar != nil {
 					_ = ce.ApplyCookies(jar)
 				}
@@ -1191,12 +1112,12 @@ func runExit(trans transport.Transport, exitMode tunnel.ExitMode) {
 // streamCarrier builds the carrier the stream mux rides.
 func streamCarrier(transportType, url string) phpbox.Carrier {
 	switch transportType {
-	case "cupsonline", "yandex", "", "vyandex", "mailru":
+	case "cupsonline", "mailru":
 	default:
-		log.Fatalf("--mode=stream: transport %q not supported (use cupsonline, yandex, vyandex, mailru)", transportType)
+		log.Fatalf("--mode=stream: transport %q not supported (use cupsonline, mailru)", transportType)
 	}
 	t, err := registry.New(transportType, url, nil, registry.Options{
-		Base: transport.DefaultConfig(), YandexCookiesFile: yandexCookiesFile,
+		Base: transport.DefaultConfig(),
 	})
 	if err != nil {
 		log.Fatalf("--mode=stream %s: %v", transportType, err)

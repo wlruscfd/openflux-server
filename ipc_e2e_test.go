@@ -424,7 +424,7 @@ var Transport = {
 	}
 	spec := transportSpec{Name: "script", Type: "script", URL: "https://doc.example/d", Params: map[string]interface{}{"name": "pair-e2e"}}
 	other := transportSpec{Name: "script", Type: "script", URL: "https://doc.example/d", Params: map[string]interface{}{"name": "another"}}
-	if sessionCookieKey(spec, "") == sessionCookieKey(other, "") {
+	if sessionCookieKey(spec) == sessionCookieKey(other) {
 		t.Fatal("two scripts with one URL must not share a key")
 	}
 
@@ -450,7 +450,7 @@ var Transport = {
 		}
 		m.SetCaptchaNotifier(func(string, string, string, string) { asked <- struct{}{} })
 		// what main.go does for a Session, before the transport starts
-		if err := m.UseCookieStore(store, "script", sessionCookieKey(spec, "")); err != nil {
+		if err := m.UseCookieStore(store, "script", sessionCookieKey(spec)); err != nil {
 			t.Logf("replay before start: %v (expected: the script is not running yet)", err)
 		}
 		return tr, m, paired, asked

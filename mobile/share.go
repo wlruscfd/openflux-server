@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"sort"
 
 	"github.com/p1neappleXpress/OpenFlux/share"
@@ -59,15 +58,7 @@ func ExitShareLink(host, name string) (string, error) {
 	c.Transports = nil
 	for _, t := range tmpl.Transports {
 		switch t.Type {
-		case "direct":
-			_, port, err := net.SplitHostPort(t.Dial)
-			if err != nil || host == "" {
-				return "", errors.New("direct: нет адреса, по которому клиенты смогут подключиться")
-			}
-			t.Dial = net.JoinHostPort(host, port)
 		case "cupsonline":
-			// Started without a room list, the exit creates its rooms at
-			// start; clients need that list to join them.
 			if t.URL == "" {
 				key := t.Name
 				if key == "" {
@@ -95,10 +86,6 @@ func exitShareClassic(transportType, documentURL, secret, codec string) *share.C
 	context, _ := transport.KDFContexts("", documentURL, []transport.ContextSource{{Type: transportType, URL: documentURL, Priority: 100}})
 	t := share.Transport{Type: transportType, URL: documentURL}
 	c := &share.Config{Secret: secret, Context: context}
-	if transportType == "direct" {
-		t = share.Transport{Type: "direct", Dial: documentURL}
-		c.Negotiate = true
-	}
 	c.Transports = []share.Transport{t}
 	if codec == transport.CodecLegacy {
 		c.Codec = codec
@@ -121,16 +108,6 @@ func exitShareSession(specsJSON, secret string) *share.Config {
 		t := share.Transport{Type: s.Type, URL: s.URL, Priority: s.Priority}
 		if s.Name != s.Type {
 			t.Name = s.Name
-		}
-		switch s.Type {
-		case "oneme":
-			continue
-		case "direct":
-			listen, _ := s.Params["listen"].(string)
-			if listen == "" {
-				listen, _ = s.Params["dial"].(string)
-			}
-			t.Dial = listen
 		}
 		c.Transports = append(c.Transports, t)
 	}
@@ -165,10 +142,6 @@ func sessionSpecsOf(c share.Config) string {
 			}
 		}
 		spec := sessionSpec{Name: name, Type: t.Type, URL: t.URL, Priority: t.Priority}
-		if t.Type == "direct" {
-			spec.URL = ""
-			spec.Params = map[string]interface{}{"dial": t.Dial}
-		}
 		specs = append(specs, spec)
 	}
 	b, _ := json.Marshal(struct {

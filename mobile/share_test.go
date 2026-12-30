@@ -2,35 +2,33 @@ package mobile
 
 import (
 	"encoding/json"
-	"fmt"
-	"net"
 	"testing"
 
 	"github.com/p1neappleXpress/OpenFlux/share"
 )
 
-// Phone-as-exit to phone-as-client: the exit's link, decoded and turned
-// into session specs the way the app does, must connect to that exit.
-func TestExitShareLinkConnectsAClient(t *testing.T) {
-	probe, _ := net.Listen("tcp", "127.0.0.1:0")
-	_, port, _ := net.SplitHostPort(probe.Addr().String())
-	probe.Close()
-
-	const doc = "https://docs.example/d"
-	exitSpecs := fmt.Sprintf(`[
-		{"name":"direct","type":"direct","priority":100,"params":{"dial":"0.0.0.0:%s"}},
-		{"name":"yandex","type":"yandex","url":%q,"priority":50},
-		{"name":"oneme","type":"oneme","priority":10,"params":{"token":"secret-token"}}
-	]`, port, doc)
-	if _, err := ExitShareLink("127.0.0.1", "x"); err == nil {
+func TestExitShareLinkRequiresRunningAndBuildsLink(t *testing.T) {
+	if _, err := ExitShareLink("", "x"); err == nil {
 		t.Fatal("a link was produced while the exit is not running")
 	}
-	if msg := StartSessionExit(exitSpecs, testSecret); msg != "" {
-		t.Fatal(msg)
+	const doc = "https://dion.vc/event/test"
+	exitNode.mu.Lock()
+	exitNode.share = &share.Config{
+		Negotiate: true,
+		Secret:    testSecret,
+		Context:   doc,
+		Transports: []share.Transport{
+			{Type: "dion", URL: doc, Priority: 100},
+		},
 	}
-	defer StopExit()
+	exitNode.mu.Unlock()
+	t.Cleanup(func() {
+		exitNode.mu.Lock()
+		exitNode.share, exitNode.rooms = nil, nil
+		exitNode.mu.Unlock()
+	})
 
-	link, err := ExitShareLink("127.0.0.1", "Pixel")
+	link, err := ExitShareLink("", "Pixel")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,29 +40,9 @@ func TestExitShareLinkConnectsAClient(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &c); err != nil {
 		t.Fatal(err)
 	}
-	if c.Name != "Pixel" || !c.Negotiate || c.Context != doc || c.Secret != testSecret || len(c.Transports) != 2 ||
-		c.Transports[0].Dial != "127.0.0.1:"+port || c.Transports[1].URL != doc {
-		t.Fatalf("link carries %+v (MAX must be left out)", c)
+	if c.Name != "Pixel" || !c.Negotiate || c.Context != doc || c.Secret != testSecret || len(c.Transports) != 1 || c.Transports[0].Type != "dion" || c.Transports[0].URL != doc {
+		t.Fatalf("link carries %+v", c)
 	}
-
-	// What the app builds from an imported profile.
-	var specs []map[string]interface{}
-	for _, tr := range c.Transports {
-		specs = append(specs, map[string]interface{}{
-			"name": tr.Type, "type": tr.Type, "url": tr.URL, "priority": tr.Priority,
-			"params": map[string]interface{}{"dial": tr.Dial},
-		})
-	}
-	clientSpecs, _ := json.Marshal(map[string]interface{}{"context": c.Context, "transports": specs})
-	client, err := buildSession(string(clientSpecs), c.Secret, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = client.Stop(); setAuthProxy(nil) }()
-	if err := client.Start(); err != nil {
-		t.Fatalf("client from the link could not reach the exit: %v", err)
-	}
-	waitUntil(t, "the exit to see the client", ExitIsConnected)
 }
 
 func TestParseShareLinkRejectsGarbage(t *testing.T) {
@@ -77,8 +55,6 @@ type fakeRooms string
 
 func (f fakeRooms) RoomList() string { return string(f) }
 
-// A cupsonline exit started without a room list creates its rooms at start;
-// the link must carry them, or the client has nothing to join.
 func TestExitShareLinkCarriesCreatedCupsRooms(t *testing.T) {
 	tmpl := exitShareSession(`[{"name":"cupsonline","type":"cupsonline","priority":50}]`, "a shared secret of 32 characters")
 	if tmpl == nil || len(tmpl.Transports) != 1 || tmpl.Transports[0].URL != "" {
@@ -106,11 +82,9 @@ func TestExitShareLinkCarriesCreatedCupsRooms(t *testing.T) {
 	}
 }
 
-// Android reads and makes links with the same answer as the CLI and iOS:
-// share.Result, byte for byte.
 func TestReadMakeShareLinkAnswerLikeShare(t *testing.T) {
 	cfg := `{"negotiate":true,"secret":"a shared secret of 32 characters","codec":"batched",` +
-		`"transports":[{"type":"yandex","url":"https://disk.yandex.ru/i/abc","priority":100},{"type":"direct","dial":"203.0.113.7:9443"}]}`
+		`"transports":[{"type":"mailru","url":"https://cloud.mail.ru/public/AbCd/EfGh","priority":100},{"type":"dion","url":"https://dion.vc/event/test","priority":50}]}`
 	made := MakeShareLink(cfg)
 	if made != share.MakeJSON(cfg).JSON() {
 		t.Fatalf("MakeShareLink %s", made)
@@ -121,10 +95,11 @@ func TestReadMakeShareLinkAnswerLikeShare(t *testing.T) {
 			t.Errorf("ReadShareLink(%q) = %s", in, got)
 		}
 	}
-	// A Yandex-document channel's link is share.NodeConfig's.
-	doc := "https://docs.yandex.ru/edit/d/AbCdEfGhIjKlMnOpQrStUv"
-	node, err := NodeShareLink("node", `[{"type":"vyandex","url":"`+doc+`"}]`, "a shared secret of 32 characters", "203.0.113.7", 9443)
-	if want := share.Make(share.NodeConfig("node", doc, "a shared secret of 32 characters", "203.0.113.7:9443")).Link; err != nil || node != want {
-		t.Errorf("NodeShareLink %q (%v), want %q", node, err, want)
+	const doc = "https://cloud.mail.ru/public/DEmN/ETbZW2MPY"
+	node, err := NodeShareLink("node", `[{"type":"mailru","url":"`+doc+`"}]`, "a shared secret of 32 characters", "203.0.113.7", 9443)
+	want := share.Make(share.Config{Name: "node", Negotiate: true, Secret: "a shared secret of 32 characters", Context: doc,
+		Transports: []share.Transport{{Type: "mailru", URL: doc, Priority: 90}}})
+	if err != nil || node != want.Link {
+		t.Errorf("NodeShareLink %q (%v), want %q", node, err, want.Link)
 	}
 }

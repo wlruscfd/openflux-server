@@ -256,7 +256,7 @@ pick_port() {
 
 # ---- input ------------------------------------------------------------------
 
-CHANNEL=""; URL=""; MAILRU=""; CUPS=""; KEY=""; PORT=""; AUTOUPDATE=""
+CHANNEL=""; MAILRU=""; CUPS=""; KEY=""; PORT=""; AUTOUPDATE=""
 
 # read_config [FILE]: reads stdin, or FILE and then deletes it.
 read_config() {
@@ -269,8 +269,6 @@ read_config() {
     while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in
             channel=*) CHANNEL=${line#channel=} ;;
-            url=*) URL=${line#url=} ;;
-            vyandex=*) URL=${line#vyandex=} ;;
             mailru=*) MAILRU=${line#mailru=} ;;
             cupsonline=*) CUPS=${line#cupsonline=} ;;
             key=*) KEY=${line#key=} ;;
@@ -284,9 +282,6 @@ read_config() {
 
 valid_channel() { printf '%s' "$1" | grep -Eq '^[a-z0-9][a-z0-9-]{0,30}$'; }
 valid_key() { printf '%s' "$1" | grep -Eq '^[0-9a-f]{64}$'; }
-valid_url() {
-    printf '%s' "$1" | grep -Eq '^https://(docs|disk)\.yandex\.(ru|com|by|kz|uz)/edit/d/[A-Za-z0-9_-]{16,200}$'
-}
 valid_mailru() {
     printf '%s' "$1" | grep -Eq '^https://cloud\.mail\.ru/public/[A-Za-z0-9_-]{2,64}/[A-Za-z0-9_-]{2,128}$'
 }
@@ -298,7 +293,7 @@ valid_port() {
 
 # check_transports: validates the chosen transports (plan and apply).
 check_transports() {
-    [ -z "$URL" ] || valid_url "$URL" || fail input "адрес документа должен быть вида https://docs.yandex.ru/edit/d/..."
+    [ -n "$MAILRU" ] || [ -n "$CUPS" ] || fail input "выберите хотя бы один транспорт: mailru или cupsonline"
     [ -z "$MAILRU" ] || valid_mailru "$MAILRU" || fail input "ссылка Mail.ru должна быть вида https://cloud.mail.ru/public/..."
     [ -z "$CUPS" ] || valid_rooms "$CUPS" || fail input "неверный список комнат cups.online"
     case "$AUTOUPDATE" in ""|yes|no) ;; *) fail input "autoupdate: yes или no" ;; esac
@@ -307,8 +302,7 @@ check_transports() {
 # transport_names: the channel's transports for people, primary first.
 transport_names() {
     names=""
-    [ -n "$URL" ] && names="Яндекс Документ"
-    [ -n "$MAILRU" ] && names="${names:+$names, }Mail.ru Документ"
+    [ -n "$MAILRU" ] && names="Mail.ru Документ"
     [ -n "$CUPS" ] && names="${names:+$names, }cups.online"
     printf '%s' "$names"
 }
@@ -317,7 +311,7 @@ transport_names() {
 # pickSessionContext does: the highest-priority transport's URL, cups.online
 # aside. "" leaves node.conf without a URL line (the core's "http://#").
 session_context() {
-    if [ -n "$URL" ]; then printf '%s' "$URL"; elif [ -n "$MAILRU" ]; then printf '%s' "$MAILRU"; fi
+    if [ -n "$MAILRU" ]; then printf '%s' "$MAILRU"; fi
 }
 
 check_channel() {
@@ -375,11 +369,7 @@ cmd_plan() {
     set -- "$@" "Создать $CONF_ROOT/$CHANNEL: node.conf и ключ шифрования канала (права 0640)"
     [ -f "$UNIT_FILE" ] || set -- "$@" "Установить шаблон systemd $UNIT_FILE"
     names=$(transport_names)
-    if [ -n "$names" ]; then
-        set -- "$@" "Запустить openflux-node@$CHANNEL: $names и direct на порту $PORT/tcp (резерв)"
-    else
-        set -- "$@" "Запустить openflux-node@$CHANNEL: только direct на порту $PORT/tcp"
-    fi
+    set -- "$@" "Запустить openflux-node@$CHANNEL: $names"
     case "$(firewall_kind)" in
         ufw) set -- "$@" "Разрешить входящий $PORT/tcp в ufw" ;;
         firewalld) set -- "$@" "Разрешить входящий $PORT/tcp в firewalld" ;;
@@ -611,10 +601,8 @@ CookieStore = $STATE_ROOT/$CHANNEL/cookies.json
 EOF
     context=$(session_context)
     [ -n "$context" ] && printf 'URL = %s\n' "$context"
-    [ -n "$URL" ] && printf '\n[Transport vyandex]\nType = vyandex\nPriority = 100\nURL = %s\n' "$URL"
     [ -n "$MAILRU" ] && printf '\n[Transport mailru]\nType = mailru\nPriority = 90\nURL = %s\n' "$MAILRU"
     [ -n "$CUPS" ] && printf '\n[Transport cupsonline]\nType = cupsonline\nPriority = 70\nURL = %s\n' "$CUPS"
-    printf '\n[Transport direct]\nType = direct\nPriority = 50\nListen = 0.0.0.0:%s\n' "$PORT"
 }
 
 cmd_apply() {

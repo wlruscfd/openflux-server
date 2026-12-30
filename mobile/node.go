@@ -20,7 +20,6 @@ import (
 	"github.com/p1neappleXpress/OpenFlux/provision"
 	"github.com/p1neappleXpress/OpenFlux/transport"
 	"github.com/p1neappleXpress/OpenFlux/transport/cupsonline"
-	"github.com/p1neappleXpress/OpenFlux/transport/yandex"
 	"github.com/p1neappleXpress/OpenFlux/tunnel"
 )
 
@@ -197,26 +196,8 @@ func NodeRemove(channel, sudoPassword string) string {
 	return result(nil)
 }
 
-// NodeCheckDocument tells whether the vyandex transport can use the
-// document, as an anonymous visitor like the node: {"editable"}. A check
-// Yandex wants a person to pass comes back with "captcha": true.
 func NodeCheckDocument(documentURL string) string {
-	doc, err := yandex.CheckVolgaDocument(documentURL, nil)
-	if err != nil {
-		captcha := errors.Is(err, yandex.ErrCaptchaRequired) || errors.Is(err, yandex.ErrLoginRequired)
-		msg := err
-		switch {
-		case captcha:
-			msg = errors.New("Яндекс просит пройти проверку, повторите через минуту")
-		case strings.Contains(err.Error(), "client-config"), strings.Contains(err.Error(), "officeActionData"):
-			msg = errors.New("документ не открылся в редакторе Яндекса: проверьте доступ по ссылке")
-		}
-		return failure(msg, map[string]interface{}{"captcha": captcha})
-	}
-	if !doc.Editable {
-		return failure(errors.New("по ссылке документ открывается только на просмотр, нужен доступ на редактирование"), nil)
-	}
-	return result(map[string]interface{}{"editable": true})
+	return failure(errors.New("транспорт yandex удалён: используйте mailru или cupsonline"), nil)
 }
 
 // NodeVerify proves a new channel end to end: it starts a Session client

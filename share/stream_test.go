@@ -42,7 +42,7 @@ func TestStreamModeCodes(t *testing.T) {
 		{"no transport", Config{Mode: ModeStream}, CodeNoTransports},
 		{"a carrier the PHP exit has no port for", streamCfg("boards", "https://b"), CodeStreamTransport},
 		{"yandex has none either", streamCfg("yandex", "https://docs.yandex.ru/x"), CodeStreamTransport},
-		{"direct", Config{Mode: ModeStream, Transports: []Transport{{Type: "direct", Dial: "1.2.3.4:5"}}}, CodeStreamTransport},
+		{"direct", Config{Mode: ModeStream, Transports: []Transport{{Type: "direct"}}}, CodeStreamTransport},
 		{"a session", Config{Mode: ModeStream, Negotiate: true, Secret: "0123456789abcdef", Transports: []Transport{{Type: "mailru", URL: "x"}}}, CodeStreamPlainOnly},
 		{"a secret", Config{Mode: ModeStream, Secret: "0123456789abcdef", Transports: []Transport{{Type: "mailru", URL: "x"}}}, CodeStreamPlainOnly},
 	}

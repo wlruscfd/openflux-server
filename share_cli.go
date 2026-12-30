@@ -37,17 +37,6 @@ func shareConfig(specs []transportSpec, session bool, codec, secret, context, ho
 			t.Name = s.Name
 		}
 		switch s.Type {
-		case "direct":
-			listen, _ := s.Params["listen"].(string)
-			_, port, err := net.SplitHostPort(listen)
-			if err != nil || host == "" {
-				skipped = append(skipped, s.Name+": no address clients could dial (set --share-host)")
-				continue
-			}
-			t.Dial = net.JoinHostPort(host, port)
-		case "oneme":
-			skipped = append(skipped, s.Name+": a MAX token belongs to one account; clients need their own")
-			continue
 		case "cupsonline", "avito":
 			if r := rooms[s.Name]; r != nil {
 				if list := r.RoomList(); list != "" {

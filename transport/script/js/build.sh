@@ -13,7 +13,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."          # repository root
 js=transport/script/js
 key=${1:-}
-for entry in yandex vyandex boards oneme-webrtc oneme-iceinject; do
+for entry in bitrix-call; do
   go run ./transport/script/cmd/scriptbundle -entry "$js/src/$entry.js" -out "$js/$entry.js"
 done
 
@@ -22,7 +22,7 @@ if [ -z "$key" ]; then
   exit 0
 fi
 
-for f in bitrix-call yandex vyandex boards mailru cupsonline oneme-webrtc oneme-iceinject; do
+for f in bitrix-call mailru cupsonline; do
   go run ./transport/script/cmd/scriptsign sign "$key" "$js/$f.js"
 done
 rm -f "$js/PENDING_SIGNATURE"

@@ -35,9 +35,8 @@ type Config struct {
 	HeartbeatPeriod time.Duration
 	ExitMode        nodetunnel.ExitMode
 	// PortRangeSize: raw mode's outbound ports per key - trades keys-per-node against connections-per-key; 0 = DefaultPortRangeSize.
-	PortRangeSize    int
-	CaptchaSolveMode yandex.CaptchaSolveMode
-	AvitoCookies     string
+	PortRangeSize int
+	AvitoCookies  string
 }
 
 const DefaultPortRangeSize = 96
@@ -49,9 +48,8 @@ func DefaultConfig(controlURL, nodeToken string) Config {
 		PollInterval:     20 * time.Second,
 		UsageInterval:    20 * time.Second,
 		HeartbeatPeriod:  60 * time.Second,
-		ExitMode:         nodetunnel.ExitModeRaw,
-		PortRangeSize:    DefaultPortRangeSize,
-		CaptchaSolveMode: yandex.CaptchaSolveModeOff,
+		ExitMode:      nodetunnel.ExitModeRaw,
+		PortRangeSize: DefaultPortRangeSize,
 	}
 }
 
@@ -503,10 +501,6 @@ func (o *Orchestrator) reconcile(ctx context.Context) {
 			utils.Debugf("[NODEAGENT] skipping key %s: managed mode does not support this transport today", id)
 			continue
 		}
-		if k.Transport == "yandex_multistream" && len(k.DocURLs) < 2 {
-			utils.Debugf("[NODEAGENT] skipping key %s: yandex_multistream needs 2+ doc_urls, got %d", id, len(k.DocURLs))
-			continue
-		}
 		toStart = append(toStart, k)
 	}
 	o.mu.Unlock()
@@ -868,54 +862,6 @@ func (o *Orchestrator) stopRelayExitWorker(w *relayExitWorker) {
 	}
 }
 
-// startRelayBridgeWorker is the entry half of a cascade: it never touches raw sockets or gvisor at
-// all, just pipes decoded bytes between the client-facing Yandex transport and the UDP link to the
-// final-exit node, which is the one that actually dials the real internet.
-func (o *Orchestrator) startRelayBridgeWorker(k RemoteKey) (*worker, error) {
-	if k.Transport != "yandex" {
-		return nil, fmt.Errorf("key %s: cascade only supports the yandex transport today", k.ID)
-	}
-	// E2E is meant to hide payload from anyone but the client and the final exit - an entry node that unwrapped it here would defeat that, so cascade+E2E is refused rather than silently getting the boundary wrong.
-	if k.E2EEncryption {
-		return nil, fmt.Errorf("key %s: e2e_encryption + cascade isn't supported yet (the final-exit node would need to own the E2E unwrap, not this one)", k.ID)
-	}
-
-	yd := yandex.NewYandexDocsTransport(k.DocURL, transport.DefaultConfig())
-	yd.EnableSelfCompression()
-	yd.SetCaptchaSolveMode(o.cfg.CaptchaSolveMode)
-	if err := yd.Start(); err != nil {
-		return nil, err
-	}
-
-	relay := transport.NewUDPRelayTransport(":0", net.JoinHostPort(*k.RelayHost, strconv.Itoa(*k.RelayPort)), k.Token, true, transport.DefaultConfig())
-	if err := relay.Start(); err != nil {
-		yd.Stop()
-		return nil, fmt.Errorf("start relay link: %w", err)
-	}
-
-	yd.Receive(func(data []byte) {
-		if err := relay.Send(data); err != nil {
-			utils.Debugf("[NODEAGENT] relay send failed for key %s: %v", k.ID, err)
-		}
-	})
-	relay.Receive(func(data []byte) {
-		if err := yd.Send(data); err != nil {
-			utils.Debugf("[NODEAGENT] yandex send failed for key %s: %v", k.ID, err)
-		}
-	})
-
-	return &worker{
-		trans:         yd,
-		relayTo:       relay,
-		docURL:        k.DocURL,
-		token:         k.Token,
-		portIdx:       -1,
-		transportName: k.Transport,
-		docURLs:       append([]string(nil), k.DocURLs...),
-		e2e:           k.E2EEncryption,
-	}, nil
-}
-
 // startScriptWorker builds the carrier for a key whose transport has no
 // built-in implementation: a signed script package, embedded or fetched from
 // the transports catalog. A failed attempt releases the port reservation.
@@ -943,7 +889,7 @@ func (o *Orchestrator) startScriptWorker(k RemoteKey, portIdx *int) (transport.T
 
 func (o *Orchestrator) startWorker(k RemoteKey) (*worker, error) {
 	if k.IsRelayed() {
-		return o.startRelayBridgeWorker(k)
+		return nil, fmt.Errorf("key %s: relay cascade is no longer supported", k.ID)
 	}
 
 	// Raw mode needs a disjoint port range per worker (see TCPTunnel.SetPortRange); proxy mode's plain net.Dial needs no such reservation.
@@ -965,32 +911,14 @@ func (o *Orchestrator) startWorker(k RemoteKey) (*worker, error) {
 		return nil, fmt.Errorf("key %s has e2e_encryption on but no usable token", k.ID)
 	}
 
-	// For yandex_multistream, each stream must compress/encrypt itself before MultiStreamTransport sees the data, since Send() reads streamIndex off what it assumes is a raw header.
-	wrapStream := func(yd *yandex.YandexDocsTransport, idx int, perStreamKey bool) transport.Transport {
-		yd.SetCaptchaSolveMode(o.cfg.CaptchaSolveMode)
-		if !k.E2EEncryption {
-			yd.EnableSelfCompression()
-			return yd
-		}
-		if perStreamKey {
-			yd.EnableEncryptedSelfCompressionForStream(k.Token, true, idx)
-		} else {
-			yd.EnableEncryptedSelfCompression(k.Token, true)
-		}
-		return yd
-	}
-
 	var trans transport.Transport
 	label := k.DocURL
 	switch k.Transport {
-	case "boards":
-		if k.E2EEncryption {
-			if portIdx >= 0 {
-				o.ports.release(portIdx)
-			}
-			return nil, fmt.Errorf("key %s: boards transport doesn't support e2e_encryption yet", k.ID)
+	case "":
+		if portIdx >= 0 {
+			o.ports.release(portIdx)
 		}
-		trans = yandex.NewBoardsBatched(yandex.NewBoardsTransport(k.DocURL, transport.DefaultConfig()))
+		return nil, fmt.Errorf("key %s: transport is required", k.ID)
 	case "mailru":
 		if k.E2EEncryption {
 			if portIdx >= 0 {
@@ -1057,26 +985,14 @@ func (o *Orchestrator) startWorker(k RemoteKey) (*worker, error) {
 		}
 		trans = transport.NewStripedRoom(avito.NewAvitoTransport(k.DocURL, transport.DefaultConfig(), o.avitoCookiesFor(k.ID), false))
 		o.publishRoomLists(trans, k)
-	case "yandex_multistream":
-		streams := make([]transport.Transport, len(k.DocURLs))
-		for i, url := range k.DocURLs {
-			streams[i] = wrapStream(yandex.NewYandexDocsTransport(url, transport.DefaultConfig()), i, true)
-		}
-		trans = transport.NewMultiStreamTransport(streams)
-		label = strings.Join(k.DocURLs, ",")
 	default:
-		switch k.Transport {
-		case "", "yandex":
-			trans = wrapStream(yandex.NewYandexDocsTransport(k.DocURL, transport.DefaultConfig()), 0, false)
-		default:
-			var scriptErr error
-			trans, scriptErr = o.startScriptWorker(k, &portIdx)
-			if scriptErr != nil {
-				if portIdx >= 0 {
-					o.ports.release(portIdx)
-				}
-				return nil, scriptErr
+		var scriptErr error
+		trans, scriptErr = o.startScriptWorker(k, &portIdx)
+		if scriptErr != nil {
+			if portIdx >= 0 {
+				o.ports.release(portIdx)
 			}
+			return nil, scriptErr
 		}
 	}
 	transport.SetEventCallback(trans, keyEventLogger(k.ID, k.Transport))

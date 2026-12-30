@@ -73,7 +73,7 @@ func WindowBytesFor(transportName string) int {
 	switch transportName {
 	case "mts":
 		return 512 * 1024
-	case "boards", "telemost":
+	case "telemost":
 		return 1024 * 1024
 	case "cupsonline":
 		return 256 * 1024

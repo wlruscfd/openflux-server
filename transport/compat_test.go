@@ -327,9 +327,9 @@ func TestKDFContextsRule(t *testing.T) {
 		{"explicit", "x", "https://u", nil, "x"},
 		{"--url", "", "https://u", []ContextSource{{Type: "mailru", URL: "https://m"}}, "https://u"},
 		{"highest priority", "", ContextPlaceholder, []ContextSource{
-			{Type: "mailru", URL: "https://m", Priority: 10}, {Type: "vyandex", URL: "https://v", Priority: 100}}, "https://v"},
+			{Type: "mailru", URL: "https://m", Priority: 10}, {Type: "telemost", URL: "https://v", Priority: 100}}, "https://v"},
 		{"classic cups rooms as --url", "", "rooms", []ContextSource{{Type: "cupsonline", URL: "rooms"}}, ContextPlaceholder},
-		{"direct address", "", ContextPlaceholder, []ContextSource{{Type: "direct", URL: "1.2.3.4:9443"}}, ContextPlaceholder},
+		{"empty carrier url", "", ContextPlaceholder, []ContextSource{{Type: "dion", URL: ""}}, ContextPlaceholder},
 	}
 	for _, c := range cases {
 		got, alts := KDFContexts(c.explicit, c.url, c.specs)

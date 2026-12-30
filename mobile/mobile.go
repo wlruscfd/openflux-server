@@ -74,12 +74,12 @@ func appendLog(message string) {
 // "batched" (default, zstd+coalescing, matches the CLI's --codec=batched) or
 // "legacy" (per-packet LZ4; both peers must agree). It returns an empty
 // string on success and a user-readable error on failure.
-func Start(transportType, documentURL, encryptionSecret, codec, maxToken, maxUid string) string {
+func Start(transportType, documentURL, encryptionSecret, codec, _, _ string) string {
 	if msg := validateClassic(transportType, documentURL, encryptionSecret); msg != "" {
 		return msg
 	}
 	return startPacket(func() (transport.Transport, error) {
-		return classicTransport(transportType, documentURL, encryptionSecret, codec, maxToken, maxUid, false)
+		return classicTransport(transportType, documentURL, encryptionSecret, codec, false)
 	})
 }
 
@@ -152,8 +152,8 @@ func startPacket(build func() (transport.Transport, error)) string {
 }
 
 func validateClassic(transportType, documentURL, encryptionSecret string) string {
-	if transportType != "oneme" && documentURL == "" {
-		return "Ссылка на документ не указана"
+	if documentURL == "" && transportType != "cupsonline" && transportType != "avito" {
+		return "Ссылка не указана"
 	}
 	if encryptionSecret != "" && utils.SecretChars(encryptionSecret) < utils.MinSecretChars {
 		return fmt.Sprintf("Ключ шифрования должен содержать не менее %d символов", utils.MinSecretChars)
@@ -171,12 +171,12 @@ func validateClassic(transportType, documentURL, encryptionSecret string) string
 // only classic is possible. Either way the codec is the preferred framing,
 // not a requirement: both are accepted and the other one is tried when the
 // peer stays silent.
-func classicTransport(transportType, documentURL, encryptionSecret, codec, maxToken, maxUid string, exit bool) (transport.Transport, error) {
+func classicTransport(transportType, documentURL, encryptionSecret, codec string, exit bool) (transport.Transport, error) {
 	if transportType == "" {
-		transportType = "yandex"
+		return nil, fmt.Errorf("transport is required")
 	}
 	appendLog(fmt.Sprintf("[ANDROID] Запуск транспорта %s", transportType))
-	params := classicParams(transportType, documentURL, maxToken, maxUid)
+	params := classicParams(transportType, documentURL)
 	if encryptionSecret != "" {
 		specs, err := json.Marshal([]sessionSpec{{
 			Name: transportType, Type: transportType, URL: documentURL, Priority: 100, Params: params,
@@ -205,28 +205,17 @@ func classicTransport(transportType, documentURL, encryptionSecret, codec, maxTo
 	return inner, nil
 }
 
-// classicParams are the carrier parameters of a classic profile: the MAX
-// token and uid, or for direct the address, dialled by a client and
-// listened on by an exit.
-func classicParams(transportType, documentURL, maxToken, maxUid string) map[string]interface{} {
-	params := map[string]interface{}{"token": maxToken, "uid": maxUid}
-	if transportType == "direct" {
-		params["dial"] = documentURL
-		params["listen"] = documentURL
-	}
-	return params
+func classicParams(transportType, documentURL string) map[string]interface{} {
+	return map[string]interface{}{}
 }
 
-// newRawTransport builds one carrier, like the CLI's transportFactory.
-// params: "token"/"uid" for oneme, "dial" (host:port) for direct; on the
-// exit side (exit) direct listens on "listen", or on "dial" when only that
-// is set, since a profile keeps one address per transport.
+var rawTransportFactory = registry.New
+
 func newRawTransport(typ, url string, params map[string]interface{}, config transport.TransportConfig, exit bool) (transport.Transport, error) {
-	return registry.New(typ, url, params, registry.Options{
-		Base:         config,
-		IsExit:       exit,
-		LowMemory:    lowMemory.Load(),
-		StrictDirect: true, // the app tells the user an address is missing
+	return rawTransportFactory(typ, url, params, registry.Options{
+		Base:      config,
+		IsExit:    exit,
+		LowMemory: lowMemory.Load(),
 	})
 }
 

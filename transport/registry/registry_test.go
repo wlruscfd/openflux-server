@@ -15,26 +15,18 @@ import (
 	"github.com/p1neappleXpress/OpenFlux/transport"
 	"github.com/p1neappleXpress/OpenFlux/transport/cupsonline"
 	"github.com/p1neappleXpress/OpenFlux/transport/mailru"
-	"github.com/p1neappleXpress/OpenFlux/transport/oneme"
 	"github.com/p1neappleXpress/OpenFlux/transport/script"
-	"github.com/p1neappleXpress/OpenFlux/transport/yandex"
 )
 
 func opts() Options { return Options{Base: transport.DefaultConfig()} }
 
 func TestEveryNativeTypeBuilds(t *testing.T) {
 	cases := map[string]interface{}{
-		"":           &yandex.YandexDocsTransport{},
-		"yandex":     &yandex.YandexDocsTransport{},
-		"vyandex":    &yandex.YandexVolgaTransport{},
-		"boards":     &yandex.BoardsTransport{},
 		"mailru":     &mailru.MailruDocsTransport{},
 		"cupsonline": &cupsonline.CupsonlineTransport{},
-		"oneme":      &oneme.OneMeTransport{},
-		"direct":     &transport.DirectTransport{},
 	}
 	for typ, want := range cases {
-		got, err := New(typ, "https://example.test/doc", map[string]interface{}{"dial": "127.0.0.1:1", "token": "t", "uid": "5"}, opts())
+		got, err := New(typ, "https://example.test/doc", map[string]interface{}{"path": "/nope", "pubkey": strings.Repeat("00", 32)}, opts())
 		if err != nil {
 			t.Errorf("%q: %v", typ, err)
 			continue
@@ -78,8 +70,10 @@ func TestEveryListedTypeIsKnown(t *testing.T) {
 			t.Errorf("%q is listed in Types but New does not know it", typ)
 		}
 	}
-	if _, err := New("telegram", "x", nil, opts()); err == nil || !strings.Contains(err.Error(), "unknown transport type") {
-		t.Fatalf("an unknown type must be refused, got %v", err)
+	for _, typ := range []string{"", "telegram", "yandex", "vyandex", "volga", "boards", "oneme", "max", "direct", "yandex_multistream"} {
+		if _, err := New(typ, "x", nil, opts()); err == nil || !strings.Contains(err.Error(), "unknown transport type") {
+			t.Fatalf("%q must be refused as unknown, got %v", typ, err)
+		}
 	}
 }
 
@@ -96,48 +90,6 @@ func TestCupsonlineRoleFollowsTheOptions(t *testing.T) {
 		if tr == nil {
 			t.Fatal("nil transport")
 		}
-	}
-}
-
-func TestDirectAddressesAndRoles(t *testing.T) {
-	// A client dials; an exit listens, falling back to the one address a
-	// profile keeps.
-	o := opts()
-	if _, err := New("direct", "", map[string]interface{}{"dial": "10.0.0.1:8445"}, o); err != nil {
-		t.Fatal(err)
-	}
-	o.IsExit = true
-	if _, err := New("direct", "", map[string]interface{}{"dial": "0.0.0.0:8445"}, o); err != nil {
-		t.Fatal(err)
-	}
-	// Strict (the apps): no address is an error.
-	o.StrictDirect = true
-	if _, err := New("direct", "", nil, o); err == nil {
-		t.Fatal("an exit without an address must be refused when strict")
-	}
-	o.IsExit = false
-	if _, err := New("direct", "", nil, o); err == nil {
-		t.Fatal("a client without an address must be refused when strict")
-	}
-	// Not strict (the CLI): it fails when it starts, as before.
-	o.StrictDirect = false
-	if _, err := New("direct", "", nil, o); err != nil {
-		t.Fatalf("the CLI path must not refuse here: %v", err)
-	}
-}
-
-func TestOnemeRoleFromParamsOrOptions(t *testing.T) {
-	// "exit" in the params wins (a bool or "true"); otherwise the options say.
-	for _, params := range []map[string]interface{}{{"exit": true}, {"exit": "true"}, {"exit": false}, nil} {
-		if _, err := New("oneme", "", params, opts()); err != nil {
-			t.Fatalf("%v: %v", params, err)
-		}
-	}
-	if !roleParam(map[string]interface{}{"exit": "TRUE"}, "exit", false) || roleParam(map[string]interface{}{"exit": "no"}, "exit", true) {
-		t.Fatal("roleParam must read \"true\" in any case and treat other strings as false")
-	}
-	if !roleParam(nil, "exit", true) {
-		t.Fatal("without the param the default applies")
 	}
 }
 
@@ -167,7 +119,7 @@ func TestWithRoleCopiesAndKeepsWhatTheProfileSet(t *testing.T) {
 func TestLowMemoryShrinksTheQueue(t *testing.T) {
 	o := opts()
 	o.LowMemory = true
-	if _, err := New("vyandex", "https://example.test/", nil, o); err != nil {
+	if _, err := New("mailru", "https://example.test/", nil, o); err != nil {
 		t.Fatal(err)
 	}
 }

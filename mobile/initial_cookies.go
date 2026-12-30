@@ -32,7 +32,7 @@ func applyInitialCookies(m *manager.Manager, specs []sessionSpec) {
 	}
 	for _, s := range specs {
 		switch s.Type {
-		case "yandex", "vyandex", "boards":
+		case "mailru":
 			if err := m.AcceptCookies(s.Name, jar); err != nil {
 				appendLog("[ANDROID] " + s.Name + ": начальные cookies не применились: " + err.Error())
 			} else {

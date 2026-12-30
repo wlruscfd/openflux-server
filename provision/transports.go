@@ -3,41 +3,26 @@ package provision
 import (
 	"errors"
 	"fmt"
-	"net"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/p1neappleXpress/OpenFlux/share"
 	"github.com/p1neappleXpress/OpenFlux/transport"
 )
 
-// ChannelTransport is one of a channel's carriers besides direct, which
-// every channel has as the backup.
 type ChannelTransport struct {
-	// Type is vyandex (a Yandex document), mailru (a Mail.ru public
-	// document) or cupsonline (cups.online rooms).
 	Type string `json:"type"`
-	// URL is the document link, or cups.online's packed room list.
-	URL string `json:"url"`
+	URL  string `json:"url"`
 }
 
-// transportPriority is what node-install.sh's write_node_conf gives each
-// carrier, and so what the channel's link must say too.
-var transportPriority = map[string]int{"vyandex": 100, "mailru": 90, "cupsonline": 70}
-
-const directPriority = 50
+var transportPriority = map[string]int{"mailru": 90, "cupsonline": 70}
 
 var (
-	volgaDocURL  = regexp.MustCompile(`^https://(docs|disk)\.yandex\.(ru|com|by|kz|uz)/edit/d/[A-Za-z0-9_-]{16,200}$`)
 	mailruDocURL = regexp.MustCompile(`^https://cloud\.mail\.ru/public/[A-Za-z0-9_-]{2,64}/[A-Za-z0-9_-]{2,128}$`)
 	cupsRoomList = regexp.MustCompile(`^[A-Za-z0-9_-]{8,}$`)
 )
 
-// CheckTransports cleans the links (no query, fragment or trailing slash),
-// checks each carrier the way node-install.sh does, and returns them in
-// priority order. Each type may appear once; none at all leaves direct only.
 func CheckTransports(ts []ChannelTransport) ([]ChannelTransport, error) {
 	out := make([]ChannelTransport, 0, len(ts))
 	seen := map[string]bool{}
@@ -52,11 +37,6 @@ func CheckTransports(ts []ChannelTransport) ([]ChannelTransport, error) {
 		}
 		seen[t.Type] = true
 		switch t.Type {
-		case "vyandex":
-			t.URL = cleanLink(t.URL)
-			if !volgaDocURL.MatchString(t.URL) {
-				return nil, errors.New("нужна ссылка на документ Яндекса вида https://docs.yandex.ru/edit/d/…")
-			}
 		case "mailru":
 			t.URL = cleanLink(t.URL)
 			if !mailruDocURL.MatchString(t.URL) {
@@ -104,24 +84,18 @@ func SessionContext(ts []ChannelTransport) string {
 	return context
 }
 
-// ShareLink is the openflux:// link of a new channel: its carriers in
-// priority order and direct to host:port as the backup. It carries the
-// channel key.
 func ShareLink(name, key, host string, port int, ts []ChannelTransport) (string, error) {
-	if host == "" || port <= 0 || port > 65535 {
-		return "", errors.New("нет адреса или порта ноды")
-	}
 	ts, err := CheckTransports(ts)
 	if err != nil {
 		return "", err
+	}
+	if len(ts) == 0 {
+		return "", errors.New("выберите хотя бы один транспорт: mailru или cupsonline")
 	}
 	c := share.Config{Name: name, Negotiate: true, Secret: key, Context: SessionContext(ts)}
 	for _, t := range ts {
 		c.Transports = append(c.Transports, share.Transport{Type: t.Type, URL: t.URL, Priority: transportPriority[t.Type]})
 	}
-	c.Transports = append(c.Transports, share.Transport{
-		Type: "direct", Dial: net.JoinHostPort(host, strconv.Itoa(port)), Priority: directPriority,
-	})
 	return share.MakeLink(c)
 }
 

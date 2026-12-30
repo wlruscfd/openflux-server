@@ -8,17 +8,15 @@ import (
 	"github.com/p1neappleXpress/OpenFlux/share"
 )
 
-// The link an exit prints must decode to what a client needs: the exit's
-// transports, key and context, with direct dialing the shared host.
 func TestShareConfigFromExitSpecs(t *testing.T) {
+	mailru := "https://cloud.mail.ru/public/AbCd/EfGh"
 	specs := []transportSpec{
-		{Name: "direct", Type: "direct", Priority: 100, Params: map[string]interface{}{"listen": "0.0.0.0:8445", "is_exit": true}},
-		{Name: "yandex", Type: "yandex", Priority: 50, URL: "https://disk.yandex.ru/i/abc"},
-		{Name: "oneme", Type: "oneme", Priority: 10},
+		{Name: "mailru", Type: "mailru", Priority: 90, URL: mailru},
+		{Name: "dion", Type: "dion", Priority: 50, URL: "https://dion.vc/event/test"},
 	}
-	c, skipped := shareConfig(specs, true, codecBatched, "a shared secret of 32 characters", "https://disk.yandex.ru/i/abc", "203.0.113.7", nil)
-	if len(skipped) != 1 || !strings.HasPrefix(skipped[0], "oneme") {
-		t.Fatalf("skipped = %v, want the MAX transport only", skipped)
+	c, skipped := shareConfig(specs, true, codecBatched, "a shared secret of 32 characters", mailru, "203.0.113.7", nil)
+	if len(skipped) != 0 {
+		t.Fatalf("skipped = %v", skipped)
 	}
 	link, err := share.Encode(c)
 	if err != nil {
@@ -28,14 +26,9 @@ func TestShareConfigFromExitSpecs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.Negotiate || got.Context != "https://disk.yandex.ru/i/abc" || len(got.Transports) != 2 ||
-		got.Transports[0].Dial != "203.0.113.7:8445" || got.Transports[1].URL != "https://disk.yandex.ru/i/abc" {
+	if !got.Negotiate || got.Context != mailru || len(got.Transports) != 2 ||
+		got.Transports[0].URL != mailru || got.Transports[1].URL != "https://dion.vc/event/test" {
 		t.Fatalf("decoded %+v", got)
-	}
-
-	_, skipped = shareConfig(specs[:1], true, codecBatched, "a shared secret of 32 characters", "", "", nil)
-	if len(skipped) != 1 {
-		t.Fatal("direct without a host to share must be left out")
 	}
 }
 
@@ -44,8 +37,6 @@ type fakeRooms struct{ list string }
 func (f *fakeRooms) RoomList() string        { return f.list }
 func (f *fakeRooms) OnRoomList(func(string)) {}
 
-// A cupsonline exit started without --url creates its rooms at start; the
-// link must carry them, or the client has nothing to join.
 func TestShareConfigCarriesCreatedCupsRooms(t *testing.T) {
 	specs := []transportSpec{{Name: "cupsonline", Type: "cupsonline", Priority: 50}}
 	rooms := map[string]roomLister{"cupsonline": &fakeRooms{}}
@@ -62,12 +53,11 @@ func TestShareConfigCarriesCreatedCupsRooms(t *testing.T) {
 	}
 }
 
-// --parse-link and --make-link answer with share.Result, byte for byte
-// what package mobile and the iOS library answer, and the wizard's link is
-// the one share.Make builds for its configuration.
 func TestLinkCommandsAnswerLikeShare(t *testing.T) {
-	cfg := `{"name":"node","negotiate":true,"secret":"a shared secret of 32 characters",` +
-		`"transports":[{"type":"vyandex","url":"https://docs.yandex.ru/edit/d/AbC","priority":100}]}`
+	const key = "a shared secret of 32 characters"
+	const mailru = "https://cloud.mail.ru/public/AbCd/EfGh"
+	cfg := `{"name":"node","negotiate":true,"secret":"` + key + `",` +
+		`"transports":[{"type":"mailru","url":"` + mailru + `","priority":100}]}`
 	var out strings.Builder
 	if code := runMakeLink("-", strings.NewReader(cfg), &out); code != 0 {
 		t.Fatalf("--make-link exit %d: %s", code, out.String())
@@ -87,11 +77,10 @@ func TestLinkCommandsAnswerLikeShare(t *testing.T) {
 		t.Fatalf("--parse-link on garbage: exit %d %s", code, out.String())
 	}
 
-	// The wizard's link for a Yandex-document channel is share.NodeConfig's.
-	doc := "https://docs.yandex.ru/edit/d/AbCdEfGhIjKlMnOpQrStUv"
-	link, err := provision.ShareLink("node", "a shared secret of 32 characters", "203.0.113.7", 9443,
-		[]provision.ChannelTransport{{Type: "vyandex", URL: doc}})
-	want := share.Make(share.NodeConfig("node", doc, "a shared secret of 32 characters", "203.0.113.7:9443"))
+	link, err := provision.ShareLink("node", key, "203.0.113.7", 9443,
+		[]provision.ChannelTransport{{Type: "mailru", URL: mailru}})
+	want := share.Make(share.Config{Name: "node", Negotiate: true, Secret: key, Context: mailru,
+		Transports: []share.Transport{{Type: "mailru", URL: mailru, Priority: 90}}})
 	if err != nil || link != want.Link {
 		t.Fatalf("wizard link %q (%v), share.Make %q", link, err, want.Link)
 	}

@@ -21,7 +21,6 @@ import (
 	"github.com/p1neappleXpress/OpenFlux/transport/ktalk"
 	"github.com/p1neappleXpress/OpenFlux/transport/mailru"
 	"github.com/p1neappleXpress/OpenFlux/transport/okrelay"
-	"github.com/p1neappleXpress/OpenFlux/transport/oneme"
 	"github.com/p1neappleXpress/OpenFlux/transport/script"
 	"github.com/p1neappleXpress/OpenFlux/transport/yandex"
 )
@@ -31,27 +30,16 @@ import (
 type Options struct {
 	// Base is the transport configuration every carrier starts from.
 	Base transport.TransportConfig
-	// IsExit is this process's role: a cupsonline client never creates rooms,
-	// oneme picks receiver or caller, direct listens or dials.
-	IsExit bool
-	// LowMemory is for phones (above all the iOS Network Extension): a shorter
-	// queue and the slim Volga profile.
-	LowMemory bool
-	// YandexCookiesFile is the CLI's --yandex-cookies-file: a cookies.txt every
-	// vyandex transport starts with.
-	YandexCookiesFile string
-	AvitoCookies      string
-	// StrictDirect makes a direct transport without an address an error (the
-	// apps tell the user); without it the CLI's behavior stays: the transport
-	// fails when it starts.
-	StrictDirect bool
+	IsExit       bool
+	LowMemory    bool
+	AvitoCookies string
 }
 
 // The error texts are still the ones the apps showed before this package
 // existed; moving every user-facing word out of the core is a separate step.
 
 // Types are the transport types New accepts, in the order the apps list them.
-var Types = []string{"yandex", "vyandex", "boards", "mailru", "cupsonline", "avito", "telemost", "ktalk", "oneme", "ok", "dion", "direct", "script"}
+var Types = []string{"mailru", "cupsonline", "avito", "telemost", "ktalk", "ok", "dion", "script"}
 
 func relayFromURL(raw string) string {
 	const marker = "#relay="
@@ -98,32 +86,12 @@ func New(typ, url string, params map[string]interface{}, o Options) (transport.T
 		return v
 	}
 	switch typ {
-	case "", "yandex":
-		return yandex.NewYandexDocsTransport(url, base), nil
-	case "vyandex":
-		var t *yandex.YandexVolgaTransport
-		if o.LowMemory {
-			t = yandex.NewYandexVolgaTransportWithConfig(url, base, yandex.SlimVolgaConfig())
-		} else {
-			t = yandex.NewYandexVolgaTransport(url, base)
-		}
-		if o.YandexCookiesFile != "" {
-			if err := t.LoadCookieFile(o.YandexCookiesFile); err != nil {
-				return nil, err
-			}
-		}
-		return t, nil
-	case "boards":
-		return yandex.NewBoardsTransport(url, base), nil
 	case "mailru":
 		return mailru.NewMailruDocsTransport(url, base), nil
 	case "cupsonline":
 		return cupsonline.NewCupsonlineTransport(url, base, !o.IsExit), nil
 	case "avito":
 		return transport.NewStripedRoom(avito.NewAvitoTransport(url, base, o.AvitoCookies, !o.IsExit)), nil
-	case "oneme":
-		uid, _ := strconv.ParseInt(str("uid"), 10, 64)
-		return oneme.NewOneMeTransport(roleParam(params, "exit", o.IsExit), str("token"), uid, base), nil
 	case "telemost":
 		return newTelemost(url, params, o), nil
 	case "ktalk":
@@ -192,10 +160,8 @@ func New(typ, url string, params map[string]interface{}, o Options) (transport.T
 		return okrelay.NewClient(url, relay, secret, base), nil
 	case "script":
 		return newScript(url, params, o)
-	case "direct":
-		return newDirect(params, o)
 	}
-	return nil, fmt.Errorf("unknown transport type %q", typ) // the apps never offer an unknown one
+	return nil, fmt.Errorf("unknown transport type %q", typ)
 }
 
 // newTelemost builds the Telemost carrier: a Yandex Telemost conference whose
@@ -244,40 +210,6 @@ func newTelemost(url string, params map[string]interface{}, o Options) transport
 	}
 	g := yandex.NewTelemostGroup(str("cookies"), url, n, o.IsExit, o.Base)
 	return transport.NewStripedTransportAuto(g.Lanes(), g, maxLanes, auto)
-}
-
-// roleParam reads a role flag a profile may carry as a bool or as "true".
-func roleParam(params map[string]interface{}, key string, def bool) bool {
-	switch v := params[key].(type) {
-	case bool:
-		return v
-	case string:
-		return strings.EqualFold(v, "true")
-	}
-	return def
-}
-
-func newDirect(params map[string]interface{}, o Options) (transport.Transport, error) {
-	str := func(key string) string {
-		v, _ := params[key].(string)
-		return v
-	}
-	dcfg := transport.DefaultDirectConfig()
-	dcfg.IsExit = roleParam(params, "is_exit", o.IsExit)
-	dial, listen := str("dial"), str("listen")
-	if dcfg.IsExit && listen == "" {
-		listen = dial // a profile keeps one address per transport
-	}
-	dcfg.DialAddr, dcfg.ListenAddr = dial, listen
-	if o.StrictDirect {
-		if dcfg.IsExit && listen == "" {
-			return nil, errors.New("direct: не указан адрес для прослушивания (host:port)")
-		}
-		if !dcfg.IsExit && dial == "" {
-			return nil, errors.New("direct: не указан адрес ноды (host:port)")
-		}
-	}
-	return transport.NewDirectTransport(o.Base, dcfg), nil
 }
 
 // newScript builds a JS (goja) script transport. params carries the on-disk

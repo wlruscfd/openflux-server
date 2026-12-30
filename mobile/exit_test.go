@@ -28,11 +28,9 @@ func TestExitServesSessionClient(t *testing.T) {
 	web.Start()
 	defer web.Close()
 
-	probe, _ := net.Listen("tcp", "127.0.0.1:0")
-	addr := probe.Addr().String()
-	probe.Close()
-
-	specs := fmt.Sprintf(`[{"name":"direct","type":"direct","url":"","priority":100,"params":{"dial":%q}}]`, addr)
+	installMockFactory(t)
+	const room = "mock://exit-test"
+	specs := `[{"name":"mock","type":"mock","url":"` + room + `","priority":100}]`
 	if msg := StartSessionExit(specs, testSecret); msg != "" {
 		t.Fatal(msg)
 	}
@@ -48,10 +46,7 @@ func TestExitServesSessionClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dcfg := transport.DefaultDirectConfig()
-	dcfg.DialAddr = addr
-	// Context: no transport has a URL, so both sides fall back to "http://#".
-	if err := client.AddTransport("direct", transport.NewDirectTransport(transport.DefaultConfig(), dcfg), testSecret, "http://#", 100); err != nil {
+	if err := client.AddTransport("mock", newMockTransport(room, false), testSecret, room, 100); err != nil {
 		t.Fatal(err)
 	}
 	if err := client.Start(); err != nil {
@@ -76,7 +71,7 @@ func TestExitServesSessionClient(t *testing.T) {
 	if ExitBytesReceived() == 0 || ExitBytesSent() == 0 {
 		t.Fatal("exit traffic counters stayed at zero")
 	}
-	if CurrentTransport() != "direct" {
+	if CurrentTransport() != "mock" {
 		t.Fatalf("CurrentTransport = %q", CurrentTransport())
 	}
 }

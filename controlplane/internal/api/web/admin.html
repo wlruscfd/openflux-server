@@ -229,21 +229,20 @@
       <h3>Создать ключ</h3>
       <div class="row">
         <div><label for="key-label">Название</label><input id="key-label" placeholder="user-42" /></div>
-        <div id="key-docurl-field"><label for="key-docurl">Ссылка на Yandex Docs</label><input id="key-docurl" placeholder="https://docs.yandex.ru/..." /></div>
-        <div id="key-docurls-field" class="hidden">
-          <label for="key-docurls">Ссылки на Yandex Docs (2+, по одной на строку)</label>
-          <textarea id="key-docurls" rows="3" placeholder="https://docs.yandex.ru/a&#10;https://docs.yandex.ru/b"></textarea>
-        </div>
+        <div id="key-docurl-field"><label for="key-docurl">Ссылка на документ или комнату</label><input id="key-docurl" placeholder="https://…" /></div>
         <div><label for="key-transport">Транспорт</label>
           <select id="key-transport">
-            <option value="yandex">yandex</option>
-            <option value="yandex_multistream">yandex_multistream</option>
-            <option value="boards">boards</option>
+            <option value="dion">dion</option>
             <option value="mailru">mailru</option>
             <option value="mts">mts</option>
             <option value="telemost">telemost</option>
+            <option value="ktalk">ktalk</option>
             <option value="cupsonline">cupsonline</option>
-            <option value="volga">volga</option>
+            <option value="avito">avito</option>
+            <option value="bitrix">bitrix</option>
+            <option value="bitrix-call">bitrix-call</option>
+            <option value="pruffme">pruffme</option>
+            <option value="ok">ok</option>
           </select>
         </div>
         <div><label for="key-limit">Лимит трафика, ГБ (пусто = без лимита)</label><input id="key-limit" type="number" min="0" /></div>
@@ -486,17 +485,6 @@ var rows = keys.map(function (k) {
     }).catch(function (e) { toast(e.message, true); });
   }
 
-  // yandex_multistream takes 2+ doc_urls instead of one doc_url - swap
-  // which field is visible so the request body only ever carries the one
-  // that matches the selected transport.
-  function updateDocUrlFields() {
-    var multistream = document.getElementById("key-transport").value === "yandex_multistream";
-    document.getElementById("key-docurl-field").classList.toggle("hidden", multistream);
-    document.getElementById("key-docurls-field").classList.toggle("hidden", !multistream);
-  }
-  document.getElementById("key-transport").addEventListener("change", updateDocUrlFields);
-  updateDocUrlFields();
-
   document.getElementById("key-create-btn").addEventListener("click", function () {
     var label = document.getElementById("key-label").value.trim();
     var transport = document.getElementById("key-transport").value;
@@ -504,14 +492,9 @@ var rows = keys.map(function (k) {
     var owner = document.getElementById("key-owner").value.trim();
     var e2e = document.getElementById("key-e2e").checked;
     var body = { label: label, transport: transport, owner_ref: owner, e2e_encryption: e2e };
-    if (transport === "yandex_multistream") {
-      var docUrls = document.getElementById("key-docurls").value.split("\n")
-        .map(function (s) { return s.trim(); }).filter(function (s) { return s; });
-      if (docUrls.length < 2) { toast("Нужно 2+ ссылки на Yandex Docs, по одной на строку", true); return; }
-      body.doc_urls = docUrls;
-    } else {
+    if (transport !== "cupsonline" && transport !== "avito") {
       var docUrl = document.getElementById("key-docurl").value.trim();
-      if (!docUrl) { toast("Нужна ссылка на Yandex Docs", true); return; }
+      if (!docUrl) { toast("Нужна ссылка", true); return; }
       body.doc_url = docUrl;
     }
     if (limitGb) body.traffic_limit_bytes = Math.round(parseFloat(limitGb) * 1024 * 1024 * 1024);

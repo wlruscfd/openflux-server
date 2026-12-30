@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -302,23 +303,21 @@ func (r patchKeyRequest) params() (store.UpdateKeyParams, error) {
 	if r.Label != nil && strings.TrimSpace(*r.Label) == "" {
 		return p, errors.New("label must not be empty")
 	}
-	if r.Transport != nil && strings.TrimSpace(*r.Transport) == "" {
-		return p, errors.New("transport must not be empty")
+	if r.Transport != nil {
+		t, err := normalizeTransport(*r.Transport)
+		if err != nil || strings.TrimSpace(*r.Transport) == "" {
+			if err != nil {
+				return p, err
+			}
+			return p, errors.New("transport must not be empty")
+		}
+		p.Transport = &t
 	}
 	if r.DocURL != nil && strings.TrimSpace(*r.DocURL) == "" {
 		return p, errors.New("doc_url must not be empty")
 	}
 	if r.DocURLs != nil {
-		cleaned := make([]string, 0, len(*r.DocURLs))
-		for _, u := range *r.DocURLs {
-			if u = strings.TrimSpace(u); u != "" {
-				cleaned = append(cleaned, u)
-			}
-		}
-		if len(cleaned) == 0 {
-			return p, errors.New("doc_urls must not be empty")
-		}
-		p.DocURLs = &cleaned
+		return p, errors.New("doc_urls is no longer supported")
 	}
 	if r.TrafficLimitBytes != nil {
 		if *r.TrafficLimitBytes < 0 {
@@ -367,9 +366,6 @@ func (a *App) handlePatchKey(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, store.ErrDocURLInUse):
 		writeError(w, http.StatusConflict, "doc_url is already used by another enabled key - each key needs its own document")
-		return
-	case errors.Is(err, store.ErrMultistreamNeedsTwoDocURLs):
-		writeError(w, http.StatusBadRequest, "doc_urls needs 2+ entries for transport=yandex_multistream")
 		return
 	case errors.Is(err, store.ErrNoFinalExitAddress):
 		writeError(w, http.StatusConflict, "that node has no public_address set yet - add one before using it as a final exit")
@@ -435,6 +431,10 @@ func (a *App) handleSetKeyEnabled(enabled bool) http.HandlerFunc {
 				return
 			} else if err != nil {
 				writeInternalError(w, r, "get key failed", err)
+				return
+			}
+			if obsoleteTransports[k.Transport] || !supportedTransports[k.Transport] {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("transport %q is no longer supported", k.Transport))
 				return
 			}
 			urls := k.DocURLs

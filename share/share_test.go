@@ -13,10 +13,10 @@ func sample() Config {
 		Name:      "VDS",
 		Negotiate: true,
 		Secret:    "a shared secret of 32 characters",
-		Context:   "https://disk.yandex.ru/i/abc",
+		Context:   "https://cloud.mail.ru/public/AbCd/EfGh",
 		Transports: []Transport{
-			{Type: "direct", Priority: 100, Dial: "203.0.113.7:8445"},
-			{Type: "yandex", Priority: 50, URL: "https://disk.yandex.ru/i/abc"},
+			{Type: "mailru", Priority: 100, URL: "https://cloud.mail.ru/public/AbCd/EfGh"},
+			{Type: "cupsonline", Priority: 50, URL: "WyJyb29tLTEiXQ"},
 		},
 	}
 }
@@ -70,8 +70,11 @@ func TestValidateRejects(t *testing.T) {
 		"several without a session": func(c *Config) { c.Negotiate = false },
 		"short secret":              func(c *Config) { c.Secret = "short" },
 		"unknown type":              func(c *Config) { c.Transports[1].Type = "carrier-pigeon" },
-		"MAX token":                 func(c *Config) { c.Transports[1].Type = "oneme" },
-		"direct without address":    func(c *Config) { c.Transports[0].Dial = "" },
+		"removed yandex":            func(c *Config) { c.Transports[1].Type = "yandex" },
+		"removed vyandex":           func(c *Config) { c.Transports[1].Type = "vyandex" },
+		"removed boards":            func(c *Config) { c.Transports[1].Type = "boards" },
+		"removed oneme":             func(c *Config) { c.Transports[1].Type = "oneme" },
+		"removed direct":            func(c *Config) { c.Transports[1].Type = "direct" },
 		"unknown codec":             func(c *Config) { c.Codec = "gzip" },
 	} {
 		c := sample()

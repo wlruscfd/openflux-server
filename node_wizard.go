@@ -27,7 +27,6 @@ import (
 	"github.com/p1neappleXpress/OpenFlux/provision"
 	"github.com/p1neappleXpress/OpenFlux/provision/phphost"
 	"github.com/p1neappleXpress/OpenFlux/transport/cupsonline"
-	"github.com/p1neappleXpress/OpenFlux/transport/yandex"
 )
 
 type wizardRequest struct {
@@ -58,9 +57,6 @@ type wizardParams struct {
 
 // transports is the channel's carriers from the request.
 func (p wizardParams) transports() []provision.ChannelTransport {
-	if p.Transports == nil && p.DocumentURL != "" {
-		return []provision.ChannelTransport{{Type: "vyandex", URL: p.DocumentURL}}
-	}
 	return p.Transports
 }
 
@@ -71,10 +67,8 @@ func (p wizardParams) channel() provision.Channel {
 
 // nodeWizard holds the SSH connection between calls.
 type nodeWizard struct {
-	conn *provision.Conn
-	// Tests replace these to run without a VDS or Yandex.
+	conn      *provision.Conn
 	dial      func(context.Context, provision.Target) (*provision.Conn, error)
-	checkDoc  func(string) (yandex.VolgaDocument, error)
 	newScript func() provision.Script
 	newRooms  func(context.Context) (string, error)
 }
@@ -82,7 +76,6 @@ type nodeWizard struct {
 func newNodeWizard() *nodeWizard {
 	return &nodeWizard{
 		dial:      provision.Dial,
-		checkDoc:  func(u string) (yandex.VolgaDocument, error) { return yandex.CheckVolgaDocument(u, nil) },
 		newScript: provision.Pinned,
 		newRooms:  cupsonline.CreateRoomList,
 	}
@@ -260,30 +253,8 @@ func (w *nodeWizard) connected() (*provision.Conn, error) {
 	return w.conn, nil
 }
 
-// checkDocument tells whether the vyandex transport can use the document as
-// an anonymous visitor, like the node: {"editable"}. A check Yandex wants a
-// person to pass comes back with "captcha": true.
 func (w *nodeWizard) checkDocument(documentURL string) map[string]interface{} {
-	doc, err := w.checkDoc(documentURL)
-	if err != nil {
-		// A challenge this computer could not pass, SmartCaptcha or a PoW
-		// captcha Yandex rejected ("captcha solve: ..."), says nothing about
-		// the document: the node opens it from its own address.
-		captcha := errors.Is(err, yandex.ErrCaptchaRequired) || errors.Is(err, yandex.ErrLoginRequired) ||
-			strings.HasPrefix(err.Error(), "captcha solve:")
-		msg := err
-		switch {
-		case captcha:
-			msg = errors.New("Яндекс просит пройти проверку, повторите через минуту")
-		case strings.Contains(err.Error(), "client-config"), strings.Contains(err.Error(), "officeActionData"):
-			msg = errors.New("документ не открылся в редакторе Яндекса: проверьте доступ по ссылке")
-		}
-		return wizardFailure(msg, map[string]interface{}{"captcha": captcha})
-	}
-	if !doc.Editable {
-		return wizardFailure(errors.New("по ссылке документ открывается только на просмотр, нужен доступ на редактирование"), nil)
-	}
-	return wizardOK(map[string]interface{}{"editable": true})
+	return wizardFailure(errors.New("транспорт yandex удалён: используйте mailru или cupsonline"), nil)
 }
 
 // phpCall serves the "php.*" methods of the same protocol: putting the PHP

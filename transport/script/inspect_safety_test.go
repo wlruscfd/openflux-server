@@ -56,7 +56,7 @@ func TestInspectKeepsThePureHelpers(t *testing.T) {
 // Every script we ship must still read under the restricted API.
 func TestInspectReadsEveryShippedScript(t *testing.T) {
 	files, _ := filepath.Glob("js/*.js")
-	if len(files) < 5 {
+	if len(files) < 4 {
 		t.Fatalf("expected the shipped scripts under js/, found %d", len(files))
 	}
 	for _, f := range files {

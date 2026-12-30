@@ -1,7 +1,9 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"openflux-control/internal/auth"
@@ -20,11 +22,36 @@ type createKeyRequest struct {
 	AvitoCookies      string     `json:"avito_cookies"`
 }
 
-const transportYandexMultistream = "yandex_multistream"
-
 const transportCupsOnline = "cupsonline"
 
 const transportAvito = "avito"
+
+const defaultTransport = "dion"
+
+var supportedTransports = map[string]bool{
+	"mailru": true, "cupsonline": true, "avito": true, "mts": true, "telemost": true,
+	"ktalk": true, "dion": true, "ok": true, "bitrix": true, "pruffme": true,
+	"bitrix-call": true, "script": true,
+}
+
+var obsoleteTransports = map[string]bool{
+	"yandex": true, "vyandex": true, "volga": true, "yandex_multistream": true,
+	"boards": true, "oneme": true, "max": true, "direct": true,
+}
+
+func normalizeTransport(raw string) (string, error) {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return defaultTransport, nil
+	}
+	if obsoleteTransports[t] {
+		return "", fmt.Errorf("transport %q is no longer supported", t)
+	}
+	if !supportedTransports[t] {
+		return "", fmt.Errorf("unknown transport type %q", t)
+	}
+	return t, nil
+}
 
 func transportMakesOwnRooms(transport string) bool {
 	return transport == transportCupsOnline || transport == transportAvito
@@ -91,31 +118,28 @@ func createKeyHandler(a *App, w http.ResponseWriter, r *http.Request, forcedOwne
 
 	created := make([]createdKey, 0, len(reqs))
 	for i, req := range reqs {
-		if req.Transport == "" {
-			req.Transport = "yandex"
+		transport, err := normalizeTransport(req.Transport)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		req.Transport = transport
+		if len(req.DocURLs) > 0 {
+			writeError(w, http.StatusBadRequest, "doc_urls is no longer supported")
+			return
 		}
 
 		var urls []string
-		if req.Transport == transportYandexMultistream {
-			if len(req.DocURLs) < 2 {
-				writeError(w, http.StatusBadRequest, "doc_urls needs 2+ entries for transport=yandex_multistream")
-				return
-			}
-			urls = req.DocURLs
-			req.DocURL = "" // ignore a stray doc_url - doc_urls is authoritative for this transport
-		} else if !transportTakesDocument(req.Transport) {
-			// cupsonline and avito exits create their own rooms, so the key carries no document and the
-			// doc_url uniqueness check below would only ever compare empty strings.
+		if !transportTakesDocument(req.Transport) {
 			urls = nil
-			req.DocURLs = nil
 		} else {
-			if req.DocURL == "" {
+			if strings.TrimSpace(req.DocURL) == "" {
 				writeError(w, http.StatusBadRequest, "doc_url is required for every key")
 				return
 			}
 			urls = []string{req.DocURL}
-			req.DocURLs = nil
 		}
+		req.DocURLs = nil
 
 		// A new key is enabled immediately, so the doc_url collision check runs at creation time too, and a per-entry set catches a URL duplicated within one entry's own doc_urls list.
 		urlSet := make(map[string]bool, len(urls))

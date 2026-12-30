@@ -45,10 +45,7 @@ const (
 	CodeSessionSecret      = "session_secret" // Param: the minimum length
 	CodeShortSecret        = "short_secret"   // Param: the minimum length
 	CodeUnknownCodec       = "unknown_codec"  // Param: the codec
-	CodeNotShareable       = "not_shareable"  // Param: the transport type (MAX)
 	CodeUnknownTransport   = "unknown_transport"
-	CodeDirectNoDial       = "direct_no_dial"
-	CodeDirectNeedsSession = "direct_needs_session"
 	CodeUnknownMode        = "unknown_mode"     // Param: the mode
 	CodeStreamTransport    = "stream_transport" // Param: the transport type
 	CodeStreamOneTransport = "stream_one_transport"
@@ -94,7 +91,6 @@ type Transport struct {
 	Name     string `json:"name,omitempty"` // defaults to Type
 	URL      string `json:"url,omitempty"`
 	Priority int    `json:"priority,omitempty"`
-	Dial     string `json:"dial,omitempty"` // direct: the exit's host:port
 }
 
 // Config is what a client needs to connect to one exit.
@@ -118,12 +114,8 @@ type Config struct {
 	Transports []Transport `json:"transports"`
 }
 
-// knownTypes are the transports a link can carry. MAX (oneme) is left out:
-// the exit's MAX token belongs to the exit's account, and a client needs its
-// own.
 var knownTypes = map[string]bool{
-	"yandex": true, "vyandex": true, "boards": true, "mailru": true,
-	"cupsonline": true, "direct": true, "telemost": true, "ktalk": true, "dion": true,
+	"mailru": true, "cupsonline": true, "telemost": true, "ktalk": true, "dion": true,
 }
 
 // Validate reports whether c describes something a client can connect with.
@@ -154,18 +146,7 @@ func (c *Config) Validate() error {
 	}
 	for _, t := range c.Transports {
 		if !knownTypes[t.Type] {
-			if t.Type == "oneme" {
-				return linkError(CodeNotShareable, t.Type, "share: MAX (oneme) cannot be shared: its token belongs to one account", nil)
-			}
 			return linkError(CodeUnknownTransport, t.Type, fmt.Sprintf("share: unknown transport type %q", t.Type), nil)
-		}
-		if t.Type == "direct" {
-			if t.Dial == "" {
-				return linkError(CodeDirectNoDial, "", "share: direct needs the exit's address", nil)
-			}
-			if !c.Negotiate {
-				return linkError(CodeDirectNeedsSession, "", "share: direct only works in a negotiated session", nil)
-			}
 		}
 	}
 	return nil

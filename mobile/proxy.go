@@ -41,12 +41,12 @@ type proxyState struct {
 // loopback-only bind. bypassDomains is a newline-separated list (from the
 // Android "Маршрутизация" settings tab) of domains to dial directly instead
 // of through the tunnel; pass "" for none.
-func StartProxy(transportType, documentURL, encryptionSecret, codec, maxToken, maxUid, listenAddr, username, password, bypassDomains string) string {
+func StartProxy(transportType, documentURL, encryptionSecret, codec, _, _, listenAddr, username, password, bypassDomains string) string {
 	if msg := validateClassic(transportType, documentURL, encryptionSecret); msg != "" {
 		return msg
 	}
 	return startProxyWith(func() (transport.Transport, error) {
-		return classicTransport(transportType, documentURL, encryptionSecret, codec, maxToken, maxUid, false)
+		return classicTransport(transportType, documentURL, encryptionSecret, codec, false)
 	}, listenAddr, username, password, bypassDomains)
 }
 

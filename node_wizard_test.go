@@ -17,7 +17,6 @@ import (
 	"github.com/p1neappleXpress/OpenFlux/provision"
 	"github.com/p1neappleXpress/OpenFlux/share"
 	"github.com/p1neappleXpress/OpenFlux/transport"
-	"github.com/p1neappleXpress/OpenFlux/transport/yandex"
 )
 
 func wizardCall(t *testing.T, w *nodeWizard, method string, params interface{}) map[string]interface{} {
@@ -89,53 +88,20 @@ func TestNodeWizardHostKeyIsReportedNotTrusted(t *testing.T) {
 	}
 }
 
-func TestNodeWizardCheckDocument(t *testing.T) {
+func TestNodeWizardCheckDocumentRemoved(t *testing.T) {
 	w := newNodeWizard()
-	w.checkDoc = func(u string) (yandex.VolgaDocument, error) {
-		switch u {
-		case "edit":
-			return yandex.VolgaDocument{Editable: true}, nil
-		case "view":
-			return yandex.VolgaDocument{}, nil
-		case "pow":
-			return yandex.VolgaDocument{}, fmt.Errorf("captcha solve: %w", errors.New("captcha POST unexpected status 400"))
-		default:
-			return yandex.VolgaDocument{}, fmt.Errorf("wrapped: %w", yandex.ErrCaptchaRequired)
-		}
-	}
-	if r := wizardCall(t, w, "checkDocument", wizardParams{DocumentURL: "edit"}); r["ok"] != true || r["editable"] != true {
-		t.Fatalf("editable: %v", r)
-	}
-	if r := wizardCall(t, w, "checkDocument", wizardParams{DocumentURL: "view"}); r["ok"] != false || r["captcha"] == true {
-		t.Fatalf("view only: %v", r)
-	}
-	if r := wizardCall(t, w, "checkDocument", wizardParams{DocumentURL: "captcha"}); r["ok"] != false || r["captcha"] != true {
-		t.Fatalf("captcha: %v", r)
-	}
-	// A PoW captcha Yandex rejected says nothing about the document either.
-	if r := wizardCall(t, w, "checkDocument", wizardParams{DocumentURL: "pow"}); r["ok"] != false || r["captcha"] != true {
-		t.Fatalf("rejected PoW captcha: %v", r)
+	r := wizardCall(t, w, "checkDocument", wizardParams{DocumentURL: "https://docs.yandex.ru/edit/d/AbCdEfGhIjKlMnOpQrStUv"})
+	if r["ok"] != false || !strings.Contains(fmt.Sprint(r["error"]), "yandex") {
+		t.Fatalf("checkDocument must be removed: %v", r)
 	}
 }
 
-func TestNodeWizardShareLinkAndSignIn(t *testing.T) {
+func TestNodeWizardShareLinkLegacyDocumentRejected(t *testing.T) {
 	w := newNodeWizard()
 	key := strings.Repeat("ab", 32)
 	doc := "https://docs.yandex.ru/edit/d/AbCdEfGhIjKlMnOpQrStUv"
-	r := wizardCall(t, w, "shareLink", wizardParams{Name: "Нода", DocumentURL: doc, Key: key, Host: "203.0.113.5", ChannelPort: 8445})
-	if r["ok"] != true {
-		t.Fatalf("shareLink: %v", r)
-	}
-	c, err := share.Decode(r["link"].(string))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !c.Negotiate || c.Secret != key || c.Context != doc || len(c.Transports) != 2 ||
-		c.Transports[0].Type != "vyandex" || c.Transports[1].Dial != "203.0.113.5:8445" {
-		t.Fatalf("link config: %+v", c)
-	}
-	if r := wizardCall(t, w, "shareLink", wizardParams{DocumentURL: doc, Key: key}); r["ok"] != false {
-		t.Fatalf("no host: %v", r)
+	if r := wizardCall(t, w, "shareLink", wizardParams{Name: "Нода", DocumentURL: doc, Key: key, Host: "203.0.113.5", ChannelPort: 8445}); r["ok"] != false {
+		t.Fatalf("legacy document-only shareLink must fail: %v", r)
 	}
 }
 
@@ -152,8 +118,8 @@ func TestNodeWizardShareLinkWithChosenTransports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Context != mailru || len(c.Transports) != 3 || c.Transports[0].Type != "mailru" ||
-		c.Transports[1].Type != "cupsonline" || c.Transports[2].Dial != "203.0.113.5:8445" {
+	if c.Context != mailru || len(c.Transports) != 2 || c.Transports[0].Type != "mailru" ||
+		c.Transports[1].Type != "cupsonline" {
 		t.Fatalf("link config: %+v", c)
 	}
 	r = wizardCall(t, w, "shareLink", wizardParams{Key: key, Host: "203.0.113.5", ChannelPort: 8445,
@@ -189,18 +155,15 @@ func TestNodeConfMatchesShareLink(t *testing.T) {
 	}
 	// The script's functions without its command dispatch.
 	funcs := string(body)[:strings.Index(string(body), "\ncase \"${1:-}\" in")]
-	volga := "https://disk.yandex.ru/edit/d/AbCdEfGhIjKlMnOpQrStUv"
 	mailru := "https://cloud.mail.ru/public/DEmN/ETbZW2MPY"
 	rooms := "WyJyb29tLTEiLCJyb29tLTIiXQ"
 	key := strings.Repeat("cd", 32)
 	for _, ts := range [][]provision.ChannelTransport{
-		{{Type: "vyandex", URL: volga}},
-		{{Type: "vyandex", URL: volga}, {Type: "mailru", URL: mailru}, {Type: "cupsonline", URL: rooms}},
 		{{Type: "mailru", URL: mailru}, {Type: "cupsonline", URL: rooms}},
+		{{Type: "mailru", URL: mailru}},
 		{{Type: "cupsonline", URL: rooms}},
-		nil,
 	} {
-		vars := "CHANNEL=of-test PORT=20443 URL='" + provision.TransportURL(ts, "vyandex") + "' MAILRU='" +
+		vars := "CHANNEL=of-test PORT=20443 MAILRU='" +
 			provision.TransportURL(ts, "mailru") + "' CUPS='" + provision.TransportURL(ts, "cupsonline") + "'\n"
 		cmd := exec.Command(sh)
 		cmd.Stdin = strings.NewReader(funcs + "\n" + vars + "write_node_conf\n")
@@ -239,7 +202,7 @@ func TestNodeConfMatchesShareLink(t *testing.T) {
 			lt := c.Transports[i]
 			// share.Make drops the priority of a lone carrier: nothing to rank.
 			samePriority := s.Priority == lt.Priority || len(c.Transports) == 1 && lt.Priority == 0
-			if s.Type != lt.Type || !samePriority || (s.Type != "direct" && s.URL != lt.URL) {
+			if s.Type != lt.Type || !samePriority || s.URL != lt.URL {
 				t.Fatalf("%+v: carrier %d: node %+v, link %+v", ts, i, s, lt)
 			}
 		}

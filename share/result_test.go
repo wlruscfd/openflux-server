@@ -27,7 +27,7 @@ func TestReadCodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	big := `{"name":"` + strings.Repeat("x", maxPayload) + `","transports":[{"type":"yandex","url":"u"}]}`
+	big := `{"name":"` + strings.Repeat("x", maxPayload) + `","transports":[{"type":"mailru","url":"u"}]}`
 	for _, tc := range []struct{ name, link, code string }{
 		{"not a link", "https://example.com", CodeNotLink},
 		{"other version", "openflux://v2/abc", CodeUnsupportedVersion},
@@ -48,8 +48,7 @@ func TestReadCodes(t *testing.T) {
 }
 
 func TestMakeCodes(t *testing.T) {
-	doc := Transport{Type: "yandex", URL: "https://disk.yandex.ru/i/abc"}
-	key := "a shared secret of 32 characters"
+	doc := Transport{Type: "mailru", URL: "https://cloud.mail.ru/public/AbCd/EfGh"}
 	for _, tc := range []struct {
 		name        string
 		c           Config
@@ -60,10 +59,12 @@ func TestMakeCodes(t *testing.T) {
 		{"session, short key", Config{Negotiate: true, Secret: "short", Transports: []Transport{doc}}, CodeSessionSecret, "16"},
 		{"classic, short key", Config{Secret: "short", Transports: []Transport{doc}}, CodeShortSecret, "16"},
 		{"codec", Config{Codec: "zip", Transports: []Transport{doc}}, CodeUnknownCodec, "zip"},
-		{"MAX", Config{Transports: []Transport{{Type: "oneme"}}}, CodeNotShareable, "oneme"},
+		{"removed yandex", Config{Transports: []Transport{{Type: "yandex"}}}, CodeUnknownTransport, "yandex"},
+		{"removed vyandex", Config{Transports: []Transport{{Type: "vyandex"}}}, CodeUnknownTransport, "vyandex"},
+		{"removed boards", Config{Transports: []Transport{{Type: "boards"}}}, CodeUnknownTransport, "boards"},
+		{"removed oneme", Config{Transports: []Transport{{Type: "oneme"}}}, CodeUnknownTransport, "oneme"},
+		{"removed direct", Config{Transports: []Transport{{Type: "direct"}}}, CodeUnknownTransport, "direct"},
 		{"unknown", Config{Transports: []Transport{{Type: "carrier-pigeon"}}}, CodeUnknownTransport, "carrier-pigeon"},
-		{"direct, no address", Config{Negotiate: true, Secret: key, Transports: []Transport{{Type: "direct"}}}, CodeDirectNoDial, ""},
-		{"direct, classic", Config{Secret: key, Transports: []Transport{{Type: "direct", Dial: "203.0.113.7:1"}}}, CodeDirectNeedsSession, ""},
 	} {
 		r := Make(tc.c)
 		if r.Code != tc.code || r.Param != tc.param || r.Link != "" {
@@ -81,11 +82,11 @@ func TestMakeCodes(t *testing.T) {
 // One configuration, however an app spells it, gives one link, and that
 // link reads back as the configuration that went in.
 func TestMakeIsCanonical(t *testing.T) {
-	const docURL = "https://docs.yandex.ru/edit/d/AbC"
+	const docURL = "https://cloud.mail.ru/public/AbCd/EfGh"
 	key := "a shared secret of 32 characters"
 	base := Config{Name: "node", Negotiate: true, Secret: key, Transports: []Transport{
-		{Type: "vyandex", URL: docURL, Priority: 100},
-		{Type: "direct", Dial: "203.0.113.7:9443", Priority: 50},
+		{Type: "mailru", URL: docURL, Priority: 100},
+		{Type: "cupsonline", URL: "WyJhIl0", Priority: 50},
 	}}
 	want := Make(base)
 	if want.Error != "" || want.Config.Context != docURL {
@@ -95,8 +96,8 @@ func TestMakeIsCanonical(t *testing.T) {
 	spelled.Codec = "batched"
 	spelled.Context = " " + docURL + " "
 	spelled.Transports = []Transport{
-		{Type: "vyandex", Name: "vyandex", URL: docURL + "  ", Priority: 100},
-		{Type: " direct", Dial: " 203.0.113.7:9443", Priority: 50},
+		{Type: " mailru", Name: "mailru", URL: docURL + "  ", Priority: 100},
+		{Type: "cupsonline", URL: " WyJhIl0 ", Priority: 50},
 	}
 	if got := Make(spelled); got.Link != want.Link {
 		t.Errorf("spelled differently, linked differently:\n%s\n%s", got.Link, want.Link)
@@ -119,11 +120,10 @@ func TestMakeIsCanonical(t *testing.T) {
 		c       Config
 		context string
 	}{
-		{"classic document with a key", Config{Secret: key, Transports: []Transport{{Type: "mailru", URL: "https://cloud.mail.ru/public/x"}}}, "https://cloud.mail.ru/public/x"},
+		{"classic document with a key", Config{Secret: key, Transports: []Transport{{Type: "mailru", URL: "https://cloud.mail.ru/public/x/y"}}}, "https://cloud.mail.ru/public/x/y"},
 		{"cups rooms", Config{Secret: key, Transports: []Transport{{Type: "cupsonline", URL: "WyJhIl0"}}}, "http://#"},
-		{"direct only", Config{Negotiate: true, Secret: key, Transports: []Transport{{Type: "direct", Dial: "203.0.113.7:1"}}}, "http://#"},
-		{"explicit kept", Config{Negotiate: true, Secret: key, Context: "https://x/y", Transports: []Transport{{Type: "yandex", URL: "https://z"}}}, "https://x/y"},
-		{"no key, no context", Config{Context: "https://x/y", Transports: []Transport{{Type: "yandex", URL: "https://z"}}}, ""},
+		{"explicit kept", Config{Negotiate: true, Secret: key, Context: "https://x/y", Transports: []Transport{{Type: "mailru", URL: "https://cloud.mail.ru/public/x/y"}}}, "https://x/y"},
+		{"no key, no context", Config{Context: "https://x/y", Transports: []Transport{{Type: "mailru", URL: "https://cloud.mail.ru/public/x/y"}}}, ""},
 	} {
 		r := Make(tc.c)
 		if r.Error != "" || r.Config.Context != tc.context || r.Context != tc.context {

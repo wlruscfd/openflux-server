@@ -14,6 +14,7 @@ import (
 
 	"github.com/p1neappleXpress/OpenFlux/transport"
 	"github.com/p1neappleXpress/OpenFlux/transport/manager"
+	"github.com/p1neappleXpress/OpenFlux/transport/registry"
 	"github.com/p1neappleXpress/OpenFlux/tunnel"
 )
 
@@ -88,11 +89,20 @@ func TestExitCaptchaSolvedThroughTunnel(t *testing.T) {
 	web.Start()
 	defer web.Close()
 
-	probe, _ := net.Listen("tcp", "127.0.0.1:0")
-	directAddr := probe.Addr().String()
-	probe.Close()
-
-	const doc = "https://docs.example/d"
+	const doc = "https://cloud.mail.ru/public/AbCd/EfGh"
+	installMockFactory(t)
+	prevFactory := rawTransportFactory
+	rawTransportFactory = func(typ, url string, params map[string]interface{}, opts registry.Options) (transport.Transport, error) {
+		if typ == "mock" {
+			return newMockTransport(url, opts.IsExit), nil
+		}
+		if typ == "mailru" {
+			return &stubCarrier{}, nil
+		}
+		return prevFactory(typ, url, params, opts)
+	}
+	t.Cleanup(func() { rawTransportFactory = prevFactory })
+	const room = "mock://captcha-exit"
 	exitSess, err := transport.NewSession(transport.PeerParameters{
 		Capabilities:  transport.CapabilityIPv4 | transport.CapabilityTCP | transport.CapabilityUDP,
 		MaxPacketSize: transport.MaxNegotiatedPacket,
@@ -100,18 +110,16 @@ func TestExitCaptchaSolvedThroughTunnel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exit := manager.New(exitSess, nil, testSecret, doc)
-	dcfg := transport.DefaultDirectConfig()
-	dcfg.ListenAddr, dcfg.IsExit = directAddr, true
-	direct := transport.NewDirectTransport(transport.DefaultConfig(), dcfg)
-	if err := exitSess.AddTransport("direct", direct, testSecret, doc, 100); err != nil {
+	exit := manager.New(exitSess, nil, testSecret, room)
+	mockExit := newMockTransport(room, true)
+	if err := exitSess.AddTransport("mock", mockExit, testSecret, room, 100); err != nil {
 		t.Fatal(err)
 	}
-	if err := exit.Add("direct", "direct", direct, 100, nil); err != nil {
+	if err := exit.Add("mock", "mock", mockExit, 100, nil); err != nil {
 		t.Fatal(err)
 	}
 	stuck := &stubCarrier{}
-	if err := exit.Add("yandex", "yandex", stuck, 50, stuck); err != nil {
+	if err := exit.Add("mailru", "mailru", stuck, 50, stuck); err != nil {
 		t.Fatal(err)
 	}
 	exitSess.SetControlHandler(exit.DispatchControl)
@@ -122,8 +130,8 @@ func TestExitCaptchaSolvedThroughTunnel(t *testing.T) {
 	}
 	defer exit.Stop()
 
-	specs := fmt.Sprintf(`[{"name":"direct","type":"direct","priority":100,"params":{"dial":%q}},
-		{"name":"yandex","type":"yandex","url":%q,"priority":50}]`, directAddr, doc)
+	specs := fmt.Sprintf(`[{"name":"mock","type":"mock","url":%q,"priority":100},
+		{"name":"mailru","type":"mailru","url":%q,"priority":50}]`, room, doc)
 	phone, err := buildSession(specs, testSecret, false)
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +142,7 @@ func TestExitCaptchaSolvedThroughTunnel(t *testing.T) {
 	}
 	waitUntil(t, "the exit to see the phone", exit.IsConnected)
 
-	exit.NotifyCaptcha("yandex", web.URL, "", "smartcaptcha")
+	exit.NotifyCaptcha("mailru", web.URL, "", "smartcaptcha")
 	waitUntil(t, "a pending exit check", func() bool {
 		return PendingCaptchaURL() == web.URL && PendingCaptchaProxy() != ""
 	})
@@ -167,11 +175,11 @@ func TestCancelledExitCheckIsSnoozed(t *testing.T) {
 		captcha.mu.Unlock()
 	})
 	captcha.mu.Lock()
-	captcha.url, captcha.remoteName, captcha.proxy = "https://docs.example/d", "yandex", "127.0.0.1:1"
+	captcha.url, captcha.remoteName, captcha.proxy = "https://docs.example/d", "mailru", "127.0.0.1:1"
 	captcha.mu.Unlock()
 	CancelCaptcha()
 	captcha.mu.Lock()
-	until := captcha.snooze["yandex"]
+	until := captcha.snooze["mailru"]
 	captcha.mu.Unlock()
 	if time.Until(until) < remoteSnooze-time.Minute {
 		t.Fatalf("snoozed until %v", until)

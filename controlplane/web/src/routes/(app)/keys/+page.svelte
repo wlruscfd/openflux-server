@@ -55,14 +55,12 @@
 	// create form
 	let label = $state('');
 	let docUrl = $state('');
-	let docUrls = $state('');
 	let avitoCookies = $state('');
-	let transport = $state('yandex');
+	let transport = $state('dion');
 	let e2eEncryption = $state(false);
 	let limitGb = $state('');
 	let creating = $state(false);
 	let createOpen = $state(false);
-	const isMultistream = $derived(transport === 'yandex_multistream');
 	const transportNeedsDocUrl = $derived(transport !== 'cupsonline' && transport !== 'avito');
 
 	// result (fresh token / deeplink)
@@ -99,25 +97,19 @@
 	// edit modal
 	let editKey = $state<KeyDTO | null>(null);
 	let editLabel = $state('');
-	let editTransport = $state('yandex');
+	let editTransport = $state('dion');
 	let editDocUrl = $state('');
-	let editDocUrls = $state('');
 	let editAvitoCookies = $state('');
 	let editE2e = $state(false);
 	let editLimitGb = $state('');
 	let editEnabled = $state(true);
 	let editBusy = $state(false);
 	let editError = $state<string | null>(null);
-	const editIsMultistream = $derived(editTransport === 'yandex_multistream');
 	const editTransportNeedsDocUrl = $derived(editTransport !== 'cupsonline' && editTransport !== 'avito');
 
 	let listError = $state<string | null>(null);
 
 	const docLabel: Record<string, string> = {
-		yandex: 'keys.docUrlYandex',
-		volga: 'keys.docUrlYandex',
-		yandex_multistream: 'keys.docUrlsYandex',
-		boards: 'keys.docUrlBoards',
 		mailru: 'keys.docUrlMailru',
 		mts: 'keys.docUrlMts',
 		telemost: 'keys.docUrlTelemost',
@@ -127,14 +119,9 @@
 		avito: 'keys.docUrlAvito',
 		bitrix: 'keys.docUrlBitrix',
 		'bitrix-call': 'keys.docUrlBitrixCall',
-		pruffme: 'keys.docUrlPruffme',
-		direct: 'keys.docUrlDirect'
+		pruffme: 'keys.docUrlPruffme'
 	};
 	const docPlaceholder: Record<string, string> = {
-		yandex: 'keys.docUrlPhYandex',
-		volga: 'keys.docUrlPhYandex',
-		yandex_multistream: 'keys.docUrlsPhYandex',
-		boards: 'keys.docUrlPhBoards',
 		mailru: 'keys.docUrlPhMailru',
 		mts: 'keys.docUrlPhMts',
 		telemost: 'keys.docUrlPhTelemost',
@@ -144,8 +131,7 @@
 		avito: 'keys.docUrlPhAvito',
 		bitrix: 'keys.docUrlPhBitrix',
 		'bitrix-call': 'keys.docUrlPhBitrixCall',
-		pruffme: 'keys.docUrlPhPruffme',
-		direct: 'keys.docUrlPhDirect'
+		pruffme: 'keys.docUrlPhPruffme'
 	};
 	const docLabelFor = (tr: string) => t(docLabel[tr] ?? 'keys.docUrlGeneric');
 	const docPlaceholderFor = (tr: string) => t(docPlaceholder[tr] ?? 'keys.docUrlPhGeneric');
@@ -202,17 +188,7 @@
 
 	async function create() {
 		if (creating) return;
-		let parsedDocUrls: string[] = [];
-		if (isMultistream) {
-			parsedDocUrls = docUrls
-				.split('\n')
-				.map((s) => s.trim())
-				.filter((s) => s);
-			if (parsedDocUrls.length < 2) {
-				createError = t('keys.invalidDocUrls');
-				return;
-			}
-		} else if (transportNeedsDocUrl && !docUrl.trim()) {
+		if (transportNeedsDocUrl && !docUrl.trim()) {
 			createError = t('keys.invalidDoc');
 			return;
 		}
@@ -225,8 +201,7 @@
 		try {
 			result = await api.createKey({
 				label: label.trim() || undefined,
-				doc_url: isMultistream || !docUrl.trim() ? undefined : docUrl.trim(),
-				doc_urls: isMultistream ? parsedDocUrls : undefined,
+				doc_url: !docUrl.trim() ? undefined : docUrl.trim(),
 				transport: transport || undefined,
 				e2e_encryption: transport !== 'dion' && transport !== 'ktalk' && e2eEncryption,
 				traffic_limit_bytes: gbToBytes(limitGb),
@@ -237,7 +212,6 @@
 			avitoCookies = '';
 			label = '';
 			docUrl = '';
-			docUrls = '';
 			limitGb = '';
 			e2eEncryption = false;
 			await loadKeys();
@@ -334,7 +308,6 @@
 		editLabel = k.Label;
 		editTransport = k.Transport;
 		editDocUrl = k.DocURL;
-		editDocUrls = (k.DocURLs ?? []).join('\n');
 		editAvitoCookies = '';
 		editE2e = k.E2EEncryption;
 		editLimitGb =
@@ -366,18 +339,7 @@
 				}
 				body.traffic_limit_bytes = Math.round(g * 1024 ** 3);
 			}
-			if (editIsMultistream) {
-				const parsed = editDocUrls
-					.split('\n')
-					.map((s) => s.trim())
-					.filter((s) => s);
-				if (parsed.length < 2) {
-					editError = t('keys.invalidDocUrls');
-					editBusy = false;
-					return;
-				}
-				body.doc_urls = parsed;
-			} else if (editTransportNeedsDocUrl) {
+			if (editTransportNeedsDocUrl) {
 				if (!editDocUrl.trim()) {
 					editError = docLabelFor(editTransport);
 					editBusy = false;
@@ -430,7 +392,7 @@
 		const token = result.token;
 		try {
 			const k = await api.getKey(resultKeyId);
-			if (!k.DocURL && !k.DocURLs?.length) {
+			if (!k.DocURL) {
 				toast.push(t('keys.refreshLinkHint'), 'info', 6000);
 				return;
 			}
@@ -442,7 +404,6 @@
 				doc_url: k.DocURL ?? '',
 				transport: k.Transport
 			};
-			if (k.DocURLs?.length) payload.doc_urls = k.DocURLs;
 			if (k.E2EEncryption) payload.e2e_encryption = true;
 			result = {
 				...(result as CreateKeyResult),
@@ -524,12 +485,7 @@
 				<span class="mb-1.5 block text-xs font-medium text-[var(--of-muted)]">{t('keys.label')}</span>
 				<input class="input" bind:value={label} placeholder={t('keys.labelPh')} />
 			</label>
-			{#if isMultistream}
-				<label class="block">
-					<span class="mb-1.5 block text-xs font-medium text-[var(--of-muted)]">{docLabelFor(transport)} *</span>
-					<textarea class="input" rows="3" bind:value={docUrls} placeholder={t('keys.docUrlsPhYandex')}></textarea>
-				</label>
-			{:else if transportNeedsDocUrl}
+			{#if transportNeedsDocUrl}
 				<label class="block">
 					<span class="mb-1.5 block text-xs font-medium text-[var(--of-muted)]">{docLabelFor(transport)} *</span>
 					<input class="input" bind:value={docUrl} placeholder={docPlaceholderFor(transport)} />
@@ -538,10 +494,7 @@
 			<label class="block">
 				<span class="mb-1.5 block text-xs font-medium text-[var(--of-muted)]">{t('keys.transport')}</span>
 				<select class="input" bind:value={transport}>
-					<option value="yandex">yandex</option>
-					<option value="yandex_multistream">yandex_multistream</option>
-					<option value="boards">boards</option>
-					<option value="mailru">mailru</option>
+										<option value="mailru">mailru</option>
 					<option value="mts">mts</option>
 					<option value="telemost">telemost</option>
 					<option value="dion">DION</option>
@@ -551,8 +504,7 @@
 					<option value="bitrix">bitrix</option>
 					<option value="bitrix-call">bitrix-call</option>
 					<option value="pruffme">pruffme</option>
-					<option value="direct">direct</option>
-				</select>
+									</select>
 			</label>
 			<label class="block">
 				<span class="mb-1.5 block text-xs font-medium text-[var(--of-muted)]">{t('keys.limitGb')}</span>
@@ -794,12 +746,7 @@
 					<option value="direct">direct</option>
 				</select>
 			</label>
-			{#if editIsMultistream}
-				<label class="block">
-					<span class="mb-1.5 block text-xs font-medium text-[var(--of-muted)]">{docLabelFor(editTransport)} *</span>
-					<textarea class="input" rows="3" bind:value={editDocUrls} placeholder={t('keys.docUrlsPhYandex')}></textarea>
-				</label>
-			{:else if editTransportNeedsDocUrl}
+			{#if editTransportNeedsDocUrl}
 				<label class="block">
 					<span class="mb-1.5 block text-xs font-medium text-[var(--of-muted)]">{docLabelFor(editTransport)} *</span>
 					<input class="input" bind:value={editDocUrl} placeholder={docPlaceholderFor(editTransport)} />

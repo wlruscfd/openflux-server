@@ -22,7 +22,6 @@ export interface KeyDTO {
 	Label: string;
 	Transport: string;
 	DocURL: string;
-	// Set instead of DocURL for Transport "yandex_multistream" (2+ URLs).
 	DocURLs: string[] | null;
 	E2EEncryption: boolean;
 	AssignedNodeID: string | null;
@@ -199,7 +198,6 @@ export const api = {
 	createKey: (body: {
 		label?: string;
 		doc_url?: string;
-		doc_urls?: string[];
 		transport?: string;
 		e2e_encryption?: boolean;
 		traffic_limit_bytes?: number;
@@ -220,7 +218,6 @@ export const api = {
 			label?: string;
 			transport?: string;
 			doc_url?: string;
-			doc_urls?: string[];
 			e2e_encryption?: boolean;
 			traffic_limit_bytes?: number | null;
 			owner_ref?: string;

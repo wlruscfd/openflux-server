@@ -45,17 +45,16 @@ func addExitRoom(name string, raw transport.Transport) {
 
 // StartExit starts the exit node in classic single-transport mode; the
 // arguments are those of Start. Returns "" or a user-readable error.
-func StartExit(transportType, documentURL, encryptionSecret, codec, maxToken, maxUid string) string {
+func StartExit(transportType, documentURL, encryptionSecret, codec, _, _ string) string {
 	if msg := validateClassic(transportType, documentURL, encryptionSecret); msg != "" {
 		return msg
 	}
 	return startExitWith(func() (transport.Transport, error) {
-		return classicTransport(transportType, documentURL, encryptionSecret, codec, maxToken, maxUid, true)
+		return classicTransport(transportType, documentURL, encryptionSecret, codec, true)
 	}, exitShareClassic(transportType, documentURL, encryptionSecret, codec))
 }
 
 // StartSessionExit starts the exit node in Session mode (see StartSession).
-// direct listens on its address instead of dialing it.
 func StartSessionExit(specsJSON, encryptionSecret string) string {
 	return startExitWith(func() (transport.Transport, error) {
 		return buildSession(specsJSON, encryptionSecret, true)
